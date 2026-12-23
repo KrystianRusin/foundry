@@ -63,6 +63,12 @@ export class Engine {
     this.#phone = new Phone((reason) => this.#emit({ type: "agent.said", text: reason }));
   }
 
+  note(text: string): void {
+    this.#run.feedback.push(text);
+    this.#store.save(this.#run);
+    this.#emit({ type: "client.said", text }, "client");
+  }
+
   stop(): void {
     this.#stopping.abort();
   }

@@ -1,31 +1,36 @@
-import { useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import Markdown from "react-markdown";
-import type { Availability, Event, Question } from "../src/domain.ts";
+import type { Availability, Event, Question, Stage } from "../src/domain.ts";
 import type { Overview } from "../src/server.ts";
 import { call, useEvents, useNow, useOverview } from "./api.ts";
-import { duration, headline, readBoard, stageNames, stages, type Bay, type Board, type Strip, type Worker } from "./board.ts";
-
-const bays: { id: Bay; name: string; empty: string }[] = [
-  { id: "queued", name: "Waiting", empty: "Nothing waiting" },
-  { id: "building", name: "Building", empty: "Nobody building" },
-  { id: "review", name: "In review", empty: "Nothing to review" },
-  { id: "merged", name: "Merged", empty: "Nothing merged yet" },
-];
+import { duration, headline, readBoard, stageNames, stages, type Board, type Strip } from "./board.ts";
+import { Workshop } from "./workshop.tsx";
 
 type Act = (path: string, body?: unknown) => Promise<boolean>;
 type Job = Overview["runs"][number];
 
+const jobInAddress = () => decodeURIComponent(location.hash.slice(1)) || null;
+const goTo = (id: string | null) => {
+  location.hash = id ? encodeURIComponent(id) : "";
+};
+
 export function App() {
   const { overview, offline, refresh } = useOverview();
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [chosen, setChosen] = useState(jobInAddress);
   const [problem, setProblem] = useState<string | null>(null);
+
+  useEffect(() => {
+    const follow = () => setChosen(jobInAddress());
+    addEventListener("hashchange", follow);
+    return () => removeEventListener("hashchange", follow);
+  }, []);
 
   const act: Act = async (path, body = {}) => {
     try {
       const result = await call<{ id?: string }>(path, body);
-      if (result.id) setChosen(result.id);
       setProblem(null);
       await refresh();
+      if (result.id) goTo(result.id);
       return true;
     } catch (error) {
       setProblem(error instanceof Error ? error.message : String(error));
@@ -33,231 +38,260 @@ export function App() {
     }
   };
 
-  if (!overview) return <p className="loading">{offline ? "Foundry is not running. Start it with npm run dashboard." : "Opening Foundry"}</p>;
-  const job = overview.runs.find(({ run }) => run.id === chosen) ?? overview.runs[0] ?? null;
-
-  return (
-    <div className="desk">
-      <header>
-        <h1>Foundry</h1>
-        {offline && <p className="notice" role="status">Connection lost. Trying again.</p>}
-        {problem && (
-          <p className="notice" role="alert">
-            {problem} <button onClick={() => setProblem(null)}>Dismiss</button>
-          </p>
-        )}
-        <Switch value={overview.availability} act={act} />
-      </header>
-      <aside>
-        <NewJob act={act} />
-        <h2>Jobs</h2>
-        <ul className="jobs">
-          {overview.runs.map((item) => (
-            <JobButton key={item.run.id} job={item} asking={overview.questions.some((q) => q.runId === item.run.id)} current={item === job} choose={setChosen} />
-          ))}
-        </ul>
-        {overview.runs.length === 0 && <p className="quiet">Describe something above and the team will take it from there.</p>}
-      </aside>
-      {job ? <JobView key={job.run.id} job={job} questions={overview.questions.filter((q) => q.runId === job.run.id)} act={act} /> : <main className="blank"><p>The board is clear.</p></main>}
-    </div>
-  );
-}
-
-function Switch({ value, act }: { value: Availability; act: Act }) {
-  const choices: { id: Availability; name: string; meaning: string }[] = [
-    { id: "available", name: "Available", meaning: "Agents ask you and wait." },
-    { id: "away", name: "Away", meaning: "Agents decide and log it. Sign-off still waits for you." },
-  ];
-  return (
-    <fieldset className="switch">
-      <legend>{choices.find((c) => c.id === value)?.meaning}</legend>
-      {choices.map((choice) => (
-        <label key={choice.id}>
-          <input type="radio" name="availability" checked={value === choice.id} onChange={() => act("availability", { availability: choice.id })} />
-          <span>{choice.name}</span>
-        </label>
-      ))}
-    </fieldset>
-  );
-}
-
-function submitOnModifierEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
-  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) event.currentTarget.form?.requestSubmit();
-}
-
-function NewJob({ act }: { act: Act }) {
-  const [prompt, setPrompt] = useState("");
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (await act("runs", { prompt })) setPrompt("");
-  };
-  return (
-    <form className="new" onSubmit={submit}>
-      <label htmlFor="prompt">What should the team build?</label>
-      <textarea id="prompt" rows={5} value={prompt} onChange={(e) => setPrompt(e.target.value)} onKeyDown={submitOnModifierEnter} />
-      <button className="primary" disabled={!prompt.trim()}>Start job</button>
-    </form>
-  );
-}
-
-function JobButton({ job, asking, current, choose }: { job: Job; asking: boolean; current: boolean; choose: (id: string) => void }) {
-  const { run, working } = job;
-  const state = run.stage === "done" ? "Done" : !working ? "Stopped" : asking ? "Needs you" : stageNames[run.stage];
-  return (
-    <li>
-      <button aria-current={current} onClick={() => choose(run.id)}>
-        <strong>{run.brief?.name ?? run.prompt}</strong>
-        <span className={working && asking ? "needs" : undefined}>{state}</span>
-      </button>
-    </li>
-  );
-}
-
-function JobView({ job, questions, act }: { job: Job; questions: Question[]; act: Act }) {
-  const { run, working } = job;
-  const events = useEvents(run.id);
-  const [cursor, setCursor] = useState<number | null>(null);
-  const [watching, setWatching] = useState<string | null>(null);
-  const live = cursor === null;
-  const shown = useMemo(() => (live ? events : events.slice(0, cursor)), [events, cursor, live]);
-  const board = useMemo(() => readBoard(shown, run.tasks), [shown, run.tasks]);
-  const clock = useNow(live && working);
-  const now = live ? clock : Date.parse(shown.at(-1)?.at ?? new Date().toISOString());
-  const workers = live && !working ? [] : board.workers;
-
+  if (!overview) return <p className="loading">{offline ? "Foundry is not running. Start it with npm run dashboard." : "Opening the workshop"}</p>;
+  const job = overview.runs.find(({ run }) => run.id === chosen);
+  const notice = offline ? "Connection lost. Trying again." : problem;
   return (
     <>
-      <main>
-        <div className="title">
-          <div>
-            <h2>{run.brief?.name ?? "New job"}</h2>
-            <p>{run.prompt}</p>
-          </div>
-          <dl>
-            <dt>Usage at API prices</dt>
-            <dd>${board.costUsd.toFixed(2)}</dd>
-          </dl>
-          {working && <button onClick={() => act(`runs/${run.id}/stop`)}>Stop</button>}
-          {!working && run.stage !== "done" && <button className="primary" onClick={() => act(`runs/${run.id}/resume`)}>Resume</button>}
-        </div>
-        <Rail board={board} />
-        {live && !working && board.paused && <p className="paused">Stopped: {board.paused}</p>}
-        {live && working && questions.map((question) => <Ask key={question.id} question={question} act={act} />)}
-        <section>
-          <h3>On shift</h3>
-          {workers.length === 0 && <p className="quiet">Nobody is working right now.</p>}
-          <ul className="shift">
-            {workers.map((worker) => (
-              <WorkerStrip key={worker.label} worker={worker} now={now} watched={watching === worker.label} watch={setWatching} />
-            ))}
-          </ul>
-        </section>
-        {board.strips.length > 0 && (
-          <section>
-            <h3>Tasks</h3>
-            <div className="bays">
-              {bays.map((bay) => {
-                const strips = board.strips.filter((strip) => strip.bay === bay.id);
-                return (
-                  <div key={bay.id} className="bay">
-                    <h4>{bay.name}</h4>
-                    {strips.length === 0 && <p className="quiet">{bay.empty}</p>}
-                    {strips.map((strip) => <TaskStrip key={strip.task.id} runId={run.id} strip={strip} />)}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-        {board.results.length > 0 && (
-          <section>
-            <h3>Test results</h3>
-            {board.results.map((result) => (
-              <article key={result.role} className="result">
-                <h4>{result.role}</h4>
-                <div className="prose"><Markdown>{result.summary}</Markdown></div>
-                <ul>
-                  {result.findings.map((finding) => (
-                    <li key={finding.title}><b className={finding.severity}>{finding.severity === "blocking" ? "Must fix" : "Minor"}</b> {finding.title}</li>
-                  ))}
-                </ul>
-              </article>
-            ))}
-          </section>
-        )}
-        <Replay total={events.length} cursor={cursor} at={shown.at(-1)?.at} move={setCursor} />
-      </main>
-      <Log events={shown} watching={watching} watch={setWatching} />
+      {notice && <p className="notice" role="alert">{notice}{!offline && <button onClick={() => setProblem(null)}>Dismiss</button>}</p>}
+      {job ? <JobPage key={job.run.id} job={job} overview={overview} act={act} /> : <Home overview={overview} act={act} />}
     </>
   );
 }
 
-function Rail({ board }: { board: Board }) {
-  const position = stages.indexOf(board.stage);
+function Presence({ value, act }: { value: Availability; act: Act }) {
+  const away = value === "away";
   return (
-    <ol className="rail">
-      {stages.filter((stage) => stage !== "publish" || board.stage === "publish").map((stage) => {
-        const place = stages.indexOf(stage);
-        return (
-          <li key={stage} className={place < position || board.stage === "done" ? "past" : undefined} aria-current={place === position ? "step" : undefined}>
-            {stageNames[stage]}
-          </li>
-        );
+    <label className="presence">
+      <input type="checkbox" role="switch" checked={!away} onChange={() => act("availability", { availability: away ? "available" : "away" })} />
+      <span className="track" aria-hidden="true" />
+      <span>{away ? "I'm away. Decide without me." : "I'm around. Ask me things."}</span>
+    </label>
+  );
+}
+
+function Composer({ label, placeholder, button, rows, send, children }: { label: string; placeholder: string; button: string; rows: number; send: (text: string) => Promise<boolean>; children?: ReactNode }) {
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!text.trim() || sending) return;
+    setSending(true);
+    if (await send(text)) setText("");
+    setSending(false);
+  };
+  const sendOnEnter = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.currentTarget.form?.requestSubmit();
+  };
+  return (
+    <form className="composer" onSubmit={submit}>
+      <textarea aria-label={label} placeholder={placeholder} rows={rows} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={sendOnEnter} />
+      <div>
+        {children}
+        <button className="primary" disabled={sending || !text.trim()}>{button}</button>
+      </div>
+    </form>
+  );
+}
+
+function Home({ overview, act }: { overview: Overview; act: Act }) {
+  const { runs, questions, team, availability } = overview;
+  return (
+    <main className="home">
+      <h1>What should we build?</h1>
+      <Composer label="What should we build?" placeholder="Describe an app, a game, a tool, a script. Rough ideas are fine." button="Build it" rows={3} send={(prompt) => act("runs", { prompt })}>
+        <Presence value={availability} act={act} />
+      </Composer>
+      {runs.length > 0 && (
+        <nav aria-label="Your projects">
+          {runs.map((job) => <JobCard key={job.run.id} job={job} asking={questions.some((q) => q.runId === job.run.id)} />)}
+        </nav>
+      )}
+      <Workshop team={team} workers={[]} stage={null} away={availability === "away"} watching={null} watch={() => undefined} />
+    </main>
+  );
+}
+
+function JobCard({ job: { run, working }, asking }: { job: Job; asking: boolean }) {
+  const state = run.stage === "done" ? "Finished" : !working ? "Stopped" : asking ? "Needs you" : stageNames[run.stage];
+  return (
+    <a href={`#${encodeURIComponent(run.id)}`} className="card">
+      <strong>{run.brief?.name ?? run.prompt}</strong>
+      <span className={working && asking ? "needs" : undefined}>{state}</span>
+      <progress max={stages.length - 1} value={stages.indexOf(run.stage)} aria-label="Progress" />
+    </a>
+  );
+}
+
+function JobPage({ job, overview, act }: { job: Job; overview: Overview; act: Act }) {
+  const { run, working } = job;
+  const events = useEvents(run.id);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const [watching, setWatching] = useState<string | null>(null);
+  const [tab, setTab] = useState<"tasks" | "activity" | "results">("tasks");
+  const live = cursor === null;
+  const shown = useMemo(() => (live ? events : events.slice(0, cursor)), [events, cursor, live]);
+  const board = useMemo(() => readBoard(shown, run.tasks), [shown, run.tasks]);
+  const workers = live && !working ? [] : board.workers;
+  const watch = (role: string | null) => {
+    setWatching(role);
+    if (role) setTab("activity");
+  };
+  const tabs = [
+    { id: "tasks" as const, name: "Tasks" },
+    { id: "activity" as const, name: watching ? `${watching}'s activity` : "Activity" },
+    ...(board.results.length ? [{ id: "results" as const, name: "Test results" }] : []),
+  ];
+  return (
+    <div className="job">
+      <Chat job={job} events={events} questions={overview.questions.filter((q) => q.runId === run.id)} availability={overview.availability} act={act} />
+      <main className={overview.availability === "away" ? "floor away" : "floor"}>
+        <Progress stage={live ? run.stage : board.stage} />
+        <Workshop team={overview.team} workers={workers} stage={live ? run.stage : board.stage} away={overview.availability === "away"} watching={watching} watch={watch} />
+        <Replay events={events} cursor={cursor} move={setCursor} />
+        <section className="details">
+          <div className="tabs" role="tablist">
+            {tabs.map(({ id, name }) => <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{name}</button>)}
+          </div>
+          {tab === "tasks" && <Tasks runId={run.id} strips={board.strips} />}
+          {tab === "activity" && <Activity events={shown} role={watching} showAll={() => setWatching(null)} />}
+          {tab === "results" && <Results results={board.results} />}
+        </section>
+      </main>
+    </div>
+  );
+}
+
+function Progress({ stage }: { stage: Stage }) {
+  const position = stages.indexOf(stage);
+  return (
+    <ol className="progress">
+      {stages.filter((s) => s !== "publish" || stage === "publish").map((s) => {
+        const place = stages.indexOf(s);
+        return <li key={s} className={place < position || stage === "done" ? "past" : undefined} aria-current={place === position ? "step" : undefined}>{stageNames[s]}</li>;
       })}
     </ol>
   );
 }
 
-function Ask({ question, act }: { question: Question; act: Act }) {
-  const [words, setWords] = useState("");
-  const [sending, setSending] = useState(false);
-  const send = async (answer: string) => {
-    setSending(true);
-    if (!(await act(`questions/${question.id}`, { answer }))) setSending(false);
-  };
+const milestones: Partial<Record<Stage, string>> = {
+  design: "The brief is written. The architect is drawing up a plan.",
+  build: "The builders are on it.",
+  verify: "Everything is built. The testers are trying it out.",
+  done: "All finished.",
+};
+
+function Chat({ job, events, questions, availability, act }: { job: Job; events: Event[]; questions: Question[]; availability: Availability; act: Act }) {
+  const { run, working } = job;
+  const end = useRef<HTMLDivElement>(null);
+  const answers = useMemo(() => new Map(events.flatMap((e) => (e.type === "question.answered" ? [[e.question, e] as const] : []))), [events]);
+  const open = working ? questions[0] : undefined;
+  const clock = useNow(working);
+  const paused = events.findLast((e) => e.type === "run.paused");
+  const messages = events.flatMap((event): ReactNode[] => {
+    switch (event.type) {
+      case "question.asked": {
+        const reply = answers.get(event.question);
+        if (!reply) return [];
+        return [
+          <Message key={event.id} from={event.agent}><LongText text={event.text} /></Message>,
+          <Message key={reply.id} from={reply.by === "client" ? "you" : event.agent}>{reply.by === "client" ? reply.answer : "You were away, so I went with my own recommendation."}</Message>,
+        ];
+      }
+      case "client.said":
+        return [<Message key={event.id} from="you">{event.text}</Message>];
+      case "stage":
+        return milestones[event.stage] ? [<p key={event.id} className="milestone">{milestones[event.stage]}</p>] : [];
+      default:
+        return [];
+    }
+  });
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" });
+  }, [messages.length, open?.id]);
+
+  const send = (text: string) => (open ? act(`questions/${open.id}`, { answer: text }) : act(`runs/${run.id}/notes`, { text }));
   return (
-    <section className="ask" aria-label={`Question from ${question.agent}`}>
-      <h3>{question.agent === "engine" ? "Paused" : `${question.agent} is asking you`}</h3>
-      <div className="prose"><Markdown>{question.text}</Markdown></div>
-      <div className="options">
-        {question.options.map((option, i) => (
-          <button key={option} className={i === 0 ? "primary" : undefined} disabled={sending} onClick={() => send(option)}>{option}</button>
-        ))}
+    <section className="chat" aria-label="Conversation with the team">
+      <header>
+        <a href="#">All projects</a>
+        <h1>{run.brief?.name ?? "New project"}</h1>
+      </header>
+      <div className="messages" aria-live="polite">
+        <Message from="you">{run.prompt}</Message>
+        {messages}
+        {open && (
+          <Message from={open.agent} asking>
+            <LongText text={open.text} />
+            <div className="options">
+              {open.options.map((option, i) => <button key={option} className={i === 0 ? "primary" : undefined} onClick={() => act(`questions/${open.id}`, { answer: option })}>{option}</button>)}
+            </div>
+          </Message>
+        )}
+        {!working && run.stage !== "done" && <p className="milestone">Stopped{paused?.type === "run.paused" ? `: ${paused.reason}` : ""}</p>}
+        <div ref={end} />
       </div>
-      {question.agent !== "engine" && (
-        <form onSubmit={(event) => { event.preventDefault(); void send(words); }}>
-          <label htmlFor={`answer-${question.id}`}>{question.kind === "question" ? "Or answer in your own words" : "Or say what to change"}</label>
-          <textarea id={`answer-${question.id}`} rows={2} value={words} onChange={(e) => setWords(e.target.value)} onKeyDown={submitOnModifierEnter} />
-          <button disabled={sending || !words.trim()}>Send</button>
-        </form>
-      )}
+      <footer>
+        {working && (
+          <p className="status">
+            <span>{open ? "Waiting for you" : `Working for ${duration((clock - Date.parse(events.findLast((e) => e.type === "stage")?.at ?? new Date(clock).toISOString())) / 1000)}`}</span>
+            <button onClick={() => act(`runs/${run.id}/stop`)}>Stop work</button>
+          </p>
+        )}
+        {!working && run.stage !== "done" && <button className="primary wide" onClick={() => act(`runs/${run.id}/resume`)}>Resume work</button>}
+        {working && open?.agent !== "engine" && (
+          <Composer
+            key={open?.id ?? "note"}
+            label={open ? `Reply to ${open.agent.split(":")[0]}` : "Message the team"}
+            placeholder={open ? (open.kind === "question" ? "Or answer in your own words" : "Or say what to change") : "Tell the team something. They'll see it on their next assignment."}
+            button="Send"
+            rows={2}
+            send={send}
+          />
+        )}
+        {run.stage === "done" && <a className="again" href="#">Start another project</a>}
+        <Presence value={availability} act={act} />
+      </footer>
     </section>
   );
 }
 
-function StripCard({ tone, children }: { tone: string; children: ReactNode }) {
-  return <div className="strip" data-tone={tone}>{children}</div>;
-}
-
-function WorkerStrip({ worker, now, watched, watch }: { worker: Worker; now: number; watched: boolean; watch: (label: string | null) => void }) {
-  const [name, task] = worker.label.split(":");
+function Message({ from, asking = false, children }: { from: string; asking?: boolean; children: ReactNode }) {
+  const mine = from === "you";
   return (
-    <li>
-      <button className="plain" aria-pressed={watched} onClick={() => watch(watched ? null : worker.label)}>
-        <StripCard tone={worker.role}>
-          <span className="who">{name}<small>{task ?? worker.model}</small></span>
-          <span className="doing">{worker.waiting ? "Waiting for your answer" : worker.doing}</span>
-          <time>{duration((now - Date.parse(worker.since)) / 1000)}</time>
-        </StripCard>
-      </button>
-    </li>
+    <article className={`message${mine ? " mine" : ""}${asking ? " asking" : ""}`}>
+      {!mine && <h2>{from === "engine" ? "Foundry" : from.split(":")[0]}</h2>}
+      <div>{children}</div>
+    </article>
   );
 }
 
-function TaskStrip({ runId, strip }: { runId: string; strip: Strip }) {
+function LongText({ text }: { text: string }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const body = <div className="prose"><Markdown>{text}</Markdown></div>;
+  if (text.length < 1400) return body;
+  return (
+    <>
+      <div className="excerpt">{body}</div>
+      <button onClick={() => dialog.current?.showModal()}>Read all of it</button>
+      <Sheet dialog={dialog}>{body}</Sheet>
+    </>
+  );
+}
+
+function Sheet({ dialog, children }: { dialog: React.RefObject<HTMLDialogElement | null>; children: ReactNode }) {
+  return (
+    <dialog ref={dialog} onClick={(event) => event.target === dialog.current && dialog.current?.close()}>
+      <div className="sheet">
+        <button onClick={() => dialog.current?.close()}>Close</button>
+        {children}
+      </div>
+    </dialog>
+  );
+}
+
+const bayNames = { queued: "Up next", building: "Being built", review: "In review", merged: "Finished" };
+
+function Tasks({ runId, strips }: { runId: string; strips: Strip[] }) {
+  if (strips.length === 0) return <p className="quiet">The architect hasn't split up the work yet.</p>;
+  return <ul className="tasks">{strips.map((strip) => <TaskRow key={strip.task.id} runId={runId} strip={strip} />)}</ul>;
+}
+
+function TaskRow({ runId, strip: { task, bay, round } }: { runId: string; strip: Strip }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [diff, setDiff] = useState("");
-  const { task, round } = strip;
   const open = async () => {
     setDiff("Loading the changes");
     dialog.current?.showModal();
@@ -268,74 +302,90 @@ function TaskStrip({ runId, strip }: { runId: string; strip: Strip }) {
     }
   };
   return (
-    <>
-      <button className="plain" onClick={open}>
-        <StripCard tone={task.role}>
-          <span className="who">{task.role}<small>{round > 1 ? `Round ${round}` : task.id}</small></span>
-          <span className="doing">{task.title}</span>
-        </StripCard>
-      </button>
-      <dialog ref={dialog} onClick={(event) => event.target === dialog.current && dialog.current?.close()}>
-        <div className="sheet">
-          <h3>{task.title}</h3>
-          <button onClick={() => dialog.current?.close()}>Close</button>
-          <pre>
-            {diff.split("\n").map((line, i) => (
-              <span key={i} className={/^\+(?!\+\+)/.test(line) ? "added" : /^-(?!--)/.test(line) ? "removed" : undefined}>{line}{"\n"}</span>
-            ))}
-          </pre>
-        </div>
-      </dialog>
-    </>
+    <li>
+      <span className={`bay ${bay}`}>{bayNames[bay]}</span>
+      <strong>{task.title}</strong>
+      <span className="quiet">{task.role}{round > 1 ? `, round ${round}` : ""}</span>
+      <button onClick={open}>See the code</button>
+      <Sheet dialog={dialog}>
+        <h2>{task.title}</h2>
+        <pre>
+          {diff.split("\n").map((line, i) => (
+            <span key={i} className={/^\+(?!\+\+)/.test(line) ? "added" : /^-(?!--)/.test(line) ? "removed" : undefined}>{line}{"\n"}</span>
+          ))}
+        </pre>
+      </Sheet>
+    </li>
   );
 }
 
-function Replay({ total, cursor, at, move }: { total: number; cursor: number | null; at: string | undefined; move: (cursor: number | null) => void }) {
-  if (total < 2) return null;
-  return (
-    <div className="replay">
-      <label htmlFor="replay">Replay</label>
-      <input
-        id="replay"
-        type="range"
-        min={1}
-        max={total}
-        value={cursor ?? total}
-        aria-valuetext={at ? new Date(at).toLocaleTimeString() : undefined}
-        onChange={(e) => move(Number(e.target.value) === total ? null : Number(e.target.value))}
-      />
-      <time>{at && new Date(at).toLocaleTimeString()}</time>
-      <button disabled={cursor === null} onClick={() => move(null)}>Back to now</button>
-    </div>
-  );
-}
-
-function Log({ events, watching, watch }: { events: Event[]; watching: string | null; watch: (label: string | null) => void }) {
+function Activity({ events, role, showAll }: { events: Event[]; role: string | null; showAll: () => void }) {
   const lines = useMemo(
     () =>
       events
-        .filter((event) => !watching || event.agent === watching)
+        .filter((event) => !role || event.agent.split(":")[0] === role)
         .flatMap((event) => {
           const text = headline(event);
           return text ? [{ event, text }] : [];
         })
-        .slice(-300)
+        .slice(-200)
         .reverse(),
-    [events, watching],
+    [events, role],
   );
   return (
-    <section className="log" aria-label="Activity">
-      <h3>{watching ? `Activity: ${watching}` : "Activity"}</h3>
-      {watching && <button onClick={() => watch(null)}>Show everyone</button>}
-      <ol>
+    <>
+      {role && <button onClick={showAll}>Show everyone</button>}
+      {lines.length === 0 && <p className="quiet">Nothing yet.</p>}
+      <ol className="activity">
         {lines.map(({ event, text }) => (
           <li key={event.id} className={event.type === "agent.used" ? "tool" : undefined}>
             <time>{new Date(event.at).toLocaleTimeString([], { hour12: false })}</time>
-            <b>{event.agent}</b>
+            <b>{event.agent.split(":")[0]}</b>
             <p>{text.length > 600 ? `${text.slice(0, 600)}…` : text}</p>
           </li>
         ))}
       </ol>
-    </section>
+    </>
+  );
+}
+
+function Results({ results }: { results: Board["results"] }) {
+  return results.map((result) => (
+    <article key={result.role} className="result">
+      <h2>{result.role}</h2>
+      <div className="prose"><Markdown>{result.summary}</Markdown></div>
+      <ul>
+        {result.findings.map((finding) => <li key={finding.title}><b className={finding.severity}>{finding.severity === "blocking" ? "Must fix" : "Minor"}</b> {finding.title}</li>)}
+      </ul>
+    </article>
+  ));
+}
+
+function Replay({ events, cursor, move }: { events: Event[]; cursor: number | null; move: (cursor: number | null) => void }) {
+  const [playing, setPlaying] = useState(false);
+  const total = events.length;
+  useEffect(() => {
+    if (!playing) return;
+    const timer = setTimeout(() => {
+      const next = (cursor ?? 0) + 1;
+      if (next < total) return move(next);
+      setPlaying(false);
+      move(null);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [playing, cursor, total, move]);
+  if (total < 2) return null;
+  const at = events[(cursor ?? total) - 1]?.at;
+  const seek = (value: number) => {
+    setPlaying(false);
+    move(value === total ? null : value);
+  };
+  return (
+    <div className="replay">
+      <button onClick={() => setPlaying(!playing)}>{playing ? "Pause" : "Replay"}</button>
+      <input type="range" min={1} max={total} value={cursor ?? total} aria-label="Moment in the project" aria-valuetext={at && new Date(at).toLocaleTimeString()} onChange={(e) => seek(Number(e.target.value))} />
+      <span>{cursor === null ? "Now" : at && new Date(at).toLocaleTimeString()}</span>
+      {cursor !== null && <button onClick={() => seek(total)}>Back to now</button>}
+    </div>
   );
 }

@@ -40,6 +40,8 @@ function describe(event: Event): string | null {
       return [event.summary, ...event.findings.map((f) => `[${f.severity}] ${f.title}`)].join("\n");
     case "decision":
       return `decided: ${event.text}`;
+    case "client.said":
+      return event.text;
     case "question.asked":
       return `asks (question ${event.question}): ${event.text}`;
     case "question.answered":

@@ -107,6 +107,7 @@ export type EventData =
   | { type: "gate"; label: string; problems: string[] }
   | { type: "verdict"; role: string; summary: string; findings: Finding[] }
   | { type: "decision"; text: string }
+  | { type: "client.said"; text: string }
   | { type: "question.asked"; question: number; text: string }
   | { type: "question.answered"; question: number; answer: string; by: "client" | "away" }
   | { type: "limit"; window: string; status: string; usedFraction: number | null; resetsAt: string | null; paidUsage: boolean }

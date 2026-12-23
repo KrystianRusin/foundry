@@ -90,6 +90,29 @@ export function readBoard(events: Event[], tasks: TrackedTask[]): Board {
   return { stage, workers: active, strips, costUsd, paused, results };
 }
 
+export function activity(doing: string): string {
+  const [tool, ...rest] = doing.split(" ");
+  const detail = rest.join(" ").trim();
+  const file = detail.split("/").at(-1);
+  switch (tool) {
+    case "Write":
+    case "Edit":
+      return `Writing ${file}`;
+    case "Read":
+      return `Reading ${file}`;
+    case "Glob":
+    case "Grep":
+      return "Searching the code";
+    case "WebSearch":
+    case "WebFetch":
+      return "Looking something up";
+    case "Bash":
+      return /pytest|vitest|jest|cargo test|go test|npm (run )?test/.test(detail) ? "Running the tests" : "Running a command";
+    default:
+      return doing.split(/(?<=[.!?])\s/)[0] ?? doing;
+  }
+}
+
 export function headline(event: Event): string | null {
   switch (event.type) {
     case "stage":
@@ -110,6 +133,8 @@ export function headline(event: Event): string | null {
       return [event.summary, ...event.findings.map((f) => `${f.severity === "blocking" ? "Must fix" : "Minor"}: ${f.title}`)].join("\n");
     case "decision":
       return `Decided: ${event.text}`;
+    case "client.said":
+      return event.text;
     case "question.asked":
       return `Asked you: ${event.text.split("\n")[0]?.replace(/^#+ /, "")}`;
     case "question.answered":

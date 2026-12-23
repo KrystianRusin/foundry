@@ -8,12 +8,14 @@ import { config } from "./config.ts";
 import type { Availability, Question, Run } from "./domain.ts";
 import { Engine, newRun } from "./engine.ts";
 import { Repo } from "./repo.ts";
+import { roster, type Role } from "./roster.ts";
 import type { Store } from "./store.ts";
 
 export type Overview = {
   availability: Availability;
   runs: { run: Run; working: boolean; costUsd: number }[];
   questions: Question[];
+  team: { id: string; title: string; kind: Role["kind"]; hireFor: string }[];
 };
 
 const types: Record<string, string> = {
@@ -58,6 +60,7 @@ export function dashboard(store: Store): Server {
     availability: store.availability,
     runs: store.runs().map((run) => ({ run, working: isClaimed(join(config.home, run.id)), costUsd: store.spentUsd(run.id) })),
     questions: store.openQuestions(),
+    team: [...roster.values()].map(({ id, title, kind, hireFor }) => ({ id, title, kind, hireFor })),
   });
 
   const stream = async (runId: string, request: IncomingMessage, response: ServerResponse) => {
@@ -111,6 +114,13 @@ export function dashboard(store: Store): Server {
         const engine = engines.get(id);
         if (!engine) throw new Error("This run was started in a terminal, so stop it there");
         engine.stop();
+        return void send({});
+      }
+      case "POST runs notes": {
+        const { text } = await body(request, z.object({ text: z.string().trim().min(1) }));
+        const engine = engines.get(id);
+        if (!engine) throw new Error("Resume this job here before sending the team a note");
+        engine.note(text);
         return void send({});
       }
       case "POST questions":
