@@ -1,6 +1,6 @@
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { extname, join, normalize } from "node:path";
+import { extname, join, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
@@ -45,6 +45,18 @@ function isLocal(request: IncomingMessage): boolean {
   return hosts.includes(host ?? "") && (origin === undefined || hosts.some((name) => origin === `http://${name}`));
 }
 
+function loadWebsite(): Map<string, { type: string; content: Buffer }> {
+  if (!existsSync(config.website)) return new Map();
+  const files = readdirSync(config.website, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  return new Map(
+    files.map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      const type = types[extname(path)] ?? "application/octet-stream";
+      return [`/${relative(config.website, path)}`, { type, content: readFileSync(path) }];
+    }),
+  );
+}
+
 export function dashboard(store: Store): Server {
   const engines = new Map<string, Engine>();
 
@@ -77,13 +89,11 @@ export function dashboard(store: Store): Server {
     }
   };
 
+  const website = loadWebsite();
   const page = (path: string, response: ServerResponse) => {
-    const file = join(config.website, normalize(path === "/" ? "/index.html" : path));
-    if (!file.startsWith(config.website) || !existsSync(file)) {
-      response.writeHead(404).end("Not found. Build the dashboard with npm run build.");
-      return;
-    }
-    response.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+    const file = website.get(path === "/" ? "/index.html" : path);
+    if (!file) return void response.writeHead(404).end("Not found. Build the dashboard with npm run build, then start it again.");
+    response.writeHead(200, { "content-type": file.type, "cache-control": "no-cache" }).end(file.content);
   };
 
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
