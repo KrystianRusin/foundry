@@ -41,7 +41,7 @@ function describePlan(plan: Plan): string {
   return [
     section("Stack", `${plan.stack}\n\n${plan.rationale}`),
     section("Team", list(plan.tasks.map((t) => `${t.id} (${t.role}): ${t.title}`))),
-    section("Checked by", list(["reviewer", ...plan.verifiers])),
+    section("Checked by", list(["reviewer: every task", ...plan.verifiers.map((v) => `${v.role} (${v.focus}): ${v.covers}`)])),
     section("Automated checks", list(plan.checks)),
     section("How QA will prove it", plan.verification),
   ].join("\n\n");
@@ -214,7 +214,8 @@ ${list(attached)}`)] : []),
   }
 
   async #revise(): Promise<Stage> {
-    const prompt = `${this.#background()}\n\nThe product exists in your working directory, and the client has tried it. Work out what their latest feedback asks for, ask if it is unclear, and describe the change.`;
+    const report = this.#store.questions(this.#run.id).findLast((q) => q.kind === "hold" && q.agent === "lead" && q.answer !== null);
+    const prompt = `${this.#background()}\n\n${section("The last report the client saw", report?.text ?? "none")}\n\nThe product exists in your working directory, and the client has tried it. Work out what their latest feedback asks for, ask if it is unclear, and describe the change.`;
     const { brief, size, title, instructions } = await this.#assign("lead", "lead", this.#repo.path, prompt, Revision);
     this.#run.brief = { ...brief, name: this.#brief.name };
     this.#run.fixRounds = 0;
@@ -234,6 +235,7 @@ ${list(attached)}`)] : []),
       const prompt = [
         this.#background(),
         section("Roster", list(roles)),
+        section("Working at once", `Up to ${config.parallelBuilders} builders and ${config.parallelVerifiers} testers. You can hire the same role several times.`),
         ...(problems.length ? [section("Your last plan was invalid", list(problems))] : []),
         ...(change ? [section("The change to plan", change)] : []),
         change
@@ -241,7 +243,7 @@ ${list(attached)}`)] : []),
           : "Design the product and write the plan.",
       ].join("\n\n");
       const plan = await this.#assign("architect", "architect", this.#repo.path, prompt, Plan);
-      problems = planProblems(plan, builders.map((r) => r.id), verifiers.map((r) => r.id), this.#delivered.map((task) => task.id));
+      problems = planProblems(plan, builders.map((r) => r.id), verifiers.map((r) => r.id), config.parallelVerifiers, this.#delivered.map((task) => task.id));
       if (problems.length === 0) {
         this.#run.plan = plan;
         this.#run.tasks = [...this.#delivered, ...plan.tasks.map((task) => ({ ...task, status: "pending" as const }))];
@@ -368,7 +370,11 @@ ${list(attached)}`)] : []),
 
     const details = [section("How to run it", plan.runInstructions), section("Verification plan", plan.verification)];
     const results = await Promise.allSettled(
-      plan.verifiers.map(async (id) => ({ role: id, verdict: await this.#inspect(id, id, "main", details) })),
+      plan.verifiers.map(async ({ role: id, focus, covers }) => {
+        const tester = `${id}:${focus}`;
+        const share = section("Your share", `${covers}\n\nOther testers cover the rest at the same time.`);
+        return { tester, verdict: await this.#inspect(id, tester, "main", plan.verifiers.length > 1 ? [...details, share] : details) };
+      }),
     );
     const failed = results.find((r) => r.status === "rejected");
     if (failed) throw failed.reason;
@@ -400,14 +406,14 @@ ${list(attached)}`)] : []),
 
   async #acceptance(): Promise<Stage> {
     const events = this.#store.events(this.#run.id);
-    const latest = new Map(events.flatMap((e) => (e.type === "verdict" ? [[e.agent, e.findings] as const] : [])));
-    const minor = [...latest.values()].flat().filter((f) => f.severity === "minor");
+    const reviews = new Map(events.flatMap((e) => (e.type === "verdict" && e.role === "reviewer" ? [[e.agent, e.findings] as const] : [])));
+    const minor = [...reviews.values(), ...this.#run.verdicts.map((v) => v.verdict.findings)].flat().filter((f) => f.severity === "minor");
     const decisions = events.flatMap((e) => (e.type === "decision" ? [e.text] : []));
     const text = [
       `${this.#brief.name} is ready for you to try.`,
       section("Where it is", this.#repo.path),
       section("How to run it", this.#plan.runInstructions),
-      section("What the testers did", list(this.#run.verdicts.map((v) => `${v.role}: ${v.verdict.summary}`))),
+      section("What the testers did", list(this.#run.verdicts.map((v) => `${v.tester}: ${v.verdict.summary}`))),
       section("Known minor issues", list(minor.map((f) => f.title))),
       section("Decided without asking you", list([...new Set(decisions)])),
       `Used $${this.#store.spentUsd(this.#run.id).toFixed(2)} of subscription usage, measured at API prices. Approve it, or say what to change.`,

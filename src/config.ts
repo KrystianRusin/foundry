@@ -15,7 +15,8 @@ export const config = {
   port: Number(process.env.FOUNDRY_PORT ?? 4170),
   website: join(root, "dist"),
   attachmentLimitBytes: 300 * 1024 ** 2,
-  parallelBuilders: 3,
+  parallelBuilders: 6,
+  parallelVerifiers: 4,
   roundsBeforeAsking: 3,
   commandTimeoutMs: 10 * 60_000,
   allowedDomains: [

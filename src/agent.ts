@@ -97,7 +97,7 @@ function clientDesk(ask: Assignment<unknown>["ask"]) {
         async ({ question, options }) => ({
           content: [{ type: "text", text: await ask(question, options) }],
         }),
-        { alwaysLoad: true },
+        { alwaysLoad: true, annotations: { readOnlyHint: true } },
       ),
     ],
   });

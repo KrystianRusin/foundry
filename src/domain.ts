@@ -35,6 +35,13 @@ export const Task = z.object({
 });
 export type Task = z.infer<typeof Task>;
 
+export const Inspection = z.object({
+  role: z.string().describe("a verifier from the roster"),
+  focus: z.string().regex(/^[a-z0-9][a-z0-9-]{0,30}$/).describe("short kebab-case name for this tester's share"),
+  covers: z.string().describe("the criteria ids and areas this tester checks"),
+});
+export type Inspection = z.infer<typeof Inspection>;
+
 export const Plan = z.object({
   stack: z.string(),
   rationale: z.string(),
@@ -43,7 +50,7 @@ export const Plan = z.object({
   checks: z.array(z.string()).min(1).describe("offline shell commands that must exit 0 on the finished product"),
   runInstructions: z.string().describe("how the client starts and uses the product"),
   verification: z.string().describe("how QA exercises the real product, step by step"),
-  verifiers: z.array(z.string()).min(1),
+  verifiers: z.array(Inspection).min(1).describe("testers who work at the same time, each with a separate share"),
   fixer: z.string().describe("the builder who handles findings after integration"),
   tasks: z.array(Task).min(1),
 });
@@ -90,7 +97,7 @@ export type Run = {
   brief: Brief | null;
   plan: Plan | null;
   tasks: TrackedTask[];
-  verdicts: { role: string; verdict: Verdict }[];
+  verdicts: { tester: string; verdict: Verdict }[];
   fixRounds: number;
   feedback: string[];
   change?: string;
@@ -146,7 +153,7 @@ export function readyTasks(tasks: TrackedTask[], active: Task[], slots: number):
   return chosen;
 }
 
-export function planProblems(plan: Plan, builders: string[], verifiers: string[], taken: string[] = []): string[] {
+export function planProblems(plan: Plan, builders: string[], verifiers: string[], testerLimit: number, taken: string[] = []): string[] {
   const ids = plan.tasks.map((t) => t.id);
   const problems = ids.filter((id, i) => ids.indexOf(id) !== i).map((id) => `duplicate task id ${id}`);
   problems.push(...ids.filter((id) => taken.includes(id)).map((id) => `task id ${id} was used in an earlier round`));
@@ -155,8 +162,10 @@ export function planProblems(plan: Plan, builders: string[], verifiers: string[]
     for (const dep of task.dependsOn) if (!ids.includes(dep)) problems.push(`${task.id}: unknown dependency ${dep}`);
   }
   if (!builders.includes(plan.fixer)) problems.push(`fixer ${plan.fixer} is not a builder (${builders.join(", ")})`);
-  for (const role of plan.verifiers)
-    if (!verifiers.includes(role)) problems.push(`${role} is not a verifier (${verifiers.join(", ")})`);
+  const testers = plan.verifiers.map(({ role, focus }) => `${role}:${focus}`);
+  for (const { role } of plan.verifiers) if (!verifiers.includes(role)) problems.push(`${role} is not a verifier (${verifiers.join(", ")})`);
+  if (new Set(testers).size < testers.length) problems.push("two testers of the same role share a focus");
+  if (testers.length > testerLimit) problems.push(`more than ${testerLimit} testers`);
   const settled = new Set<string>();
   for (let grew = true; grew; ) {
     const next = plan.tasks.filter((t) => !settled.has(t.id) && t.dependsOn.every((d) => settled.has(d)));

@@ -18,8 +18,8 @@ Then open http://localhost:4170. Everything also works in a terminal: `npm run f
 1. **Intake.** The lead asks what is unclear and writes a brief with acceptance criteria.
 2. **Design.** The architect picks the stack, the team, the tasks, and how the result will be proven.
 3. **Your approval.** Approve, or say what to change.
-4. **Build.** Builders work in separate git worktrees, up to three at once. Each task must pass its checks and a fresh reviewer before it is merged.
-5. **Test.** QA uses the real product. Security attacks it when that makes sense. Problems go back to the builders.
+4. **Build.** Builders work in separate git worktrees, up to six at once, and the architect can hire several of the same role when the work splits cleanly. Each task must pass its checks and a fresh reviewer before it is merged.
+5. **Test.** QA uses the real product, with up to four testers each covering a separate share. Security attacks it when that makes sense. Problems go back to the builders.
 6. **Your sign-off.** Try it, then approve, ask for changes, or push it to a private GitHub repo.
 7. **Feedback, as often as you like.** At sign-off or any time later, say what to change and attach pictures or video. The lead updates the brief and asks if something is unclear. A small change goes straight to a builder, and a large one gets a new plan for you to approve. Everything is tested again before it comes back to you.
 

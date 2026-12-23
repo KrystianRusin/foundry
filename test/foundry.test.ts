@@ -23,6 +23,7 @@ const { Repo } = await import("../src/repo.ts");
 const { roster } = await import("../src/roster.ts");
 const { dashboard } = await import("../src/server.ts");
 const { execute, sandboxed } = await import("../src/shell.ts");
+const { readBoard } = await import("../web/board.ts");
 const { Store } = await import("../src/store.ts");
 
 const task = (id: string, paths: string[], dependsOn: string[] = [], status: "pending" | "done" = "pending") => ({
@@ -56,9 +57,9 @@ test("tasks that share files never run together", () => {
 });
 
 test("invalid plans are explained", () => {
-  const plan = { stack: "", rationale: "", contracts: "", setup: "", checks: ["true"], runInstructions: "", verification: "", verifiers: ["qa"], fixer: "generalist", tasks: [task("a", ["a"], ["b"]), task("b", ["b"], ["a"])] };
-  assert.deepEqual(planProblems(plan, ["generalist"], ["qa"]), ["task dependencies form a cycle"]);
-  assert.equal(planProblems({ ...plan, verifiers: ["wizard"] }, ["generalist"], ["qa"]).length, 1);
+  const plan = { stack: "", rationale: "", contracts: "", setup: "", checks: ["true"], runInstructions: "", verification: "", verifiers: [{ role: "qa", focus: "all", covers: "everything" }], fixer: "generalist", tasks: [task("a", ["a"], ["b"]), task("b", ["b"], ["a"])] };
+  assert.deepEqual(planProblems(plan, ["generalist"], ["qa"], 4), ["task dependencies form a cycle"]);
+  assert.equal(planProblems({ ...plan, verifiers: [{ role: "wizard", focus: "all", covers: "" }] }, ["generalist"], ["qa"], 4).length, 1);
 });
 
 test("going away releases questions and approvals but never holds", async () => {
@@ -130,7 +131,7 @@ test("feedback changes the product before and after approval", async () => {
   const calls: string[] = [];
   const brief = (statement: string) => ({ name: "greeting", kind: "script", summary: "", criteria: [{ id: "greets", statement }], outOfScope: [], cannotVerify: [], decisions: [] });
   const plan = (id: string) => ({
-    stack: "sh", rationale: "", contracts: "", setup: "", checks: ["sh hi.sh"], runInstructions: "", verification: "", verifiers: ["qa"], fixer: "generalist",
+    stack: "sh", rationale: "", contracts: "", setup: "", checks: ["sh hi.sh"], runInstructions: "", verification: "", verifiers: [{ role: "qa", focus: "all", covers: "everything" }], fixer: "generalist",
     tasks: [{ id, title: id, role: "generalist", instructions: "", paths: ["hi.sh"], dependsOn: [], checks: [] }],
   });
   const revise = (statement: string, size: string) => ({ brief: { ...brief(statement), name: "renamed" }, size, title: statement, instructions: statement });
@@ -168,6 +169,47 @@ test("feedback changes the product before and after approval", async () => {
   assert.throws(() => Engine.reopen(store, { ...finished, stage: "build" }, "again"), /not finished/);
 });
 
+test("several people of one role work at the same time and all their work lands", async () => {
+  const store = new Store(join(home, "crowd.db"));
+  const run = newRun("three greetings");
+  const names = ["one", "two", "three"];
+  const present = { generalist: 0, qa: 0 };
+  const peak = { generalist: 0, qa: 0 };
+  const perform = async <T>(work: Assignment<T>): Promise<T> => {
+    const id = work.role.id;
+    if (id === "generalist" || id === "qa") {
+      peak[id] = Math.max(peak[id], ++present[id]);
+      store.emit(run.id, work.label, { type: "agent.started", role: id, label: work.label, model: "none" });
+      await sleep(150);
+      if (id === "generalist") writeFileSync(join(work.cwd, `${work.label.split(":")[1]}.sh`), "echo hi\n");
+      present[id]--;
+      store.emit(run.id, work.label, { type: "agent.finished", costUsd: 0, seconds: 0, outcome: "success" });
+    }
+    const replies: Record<string, unknown> = {
+      lead: { name: "crowd", kind: "script", summary: "", criteria: [{ id: "a", statement: "" }], outOfScope: [], cannotVerify: [], decisions: [] },
+      architect: {
+        stack: "", rationale: "", contracts: "", setup: "", checks: ["sh one.sh && sh two.sh && sh three.sh"], runInstructions: "", verification: "", fixer: "generalist",
+        verifiers: [{ role: "qa", focus: "happy", covers: "a" }, { role: "qa", focus: "sad", covers: "errors" }],
+        tasks: names.map((name) => ({ id: name, title: name, role: "generalist", instructions: "", paths: [`${name}.sh`], dependsOn: [], checks: [] })),
+      },
+    };
+    return work.output.parse(replies[id] ?? { summary: "", evidence: "", decisions: [], findings: [] });
+  };
+  store.availability = "away";
+  const working = new Engine(store, run, perform).work();
+  let open = store.openQuestions()[0];
+  for (; open?.kind !== "hold"; open = store.openQuestions()[0]) await sleep(10);
+  assert.match(open.text, /qa:happy: /);
+  store.answer(open.id, "Approve");
+  await working;
+  assert.deepEqual(peak, { generalist: 3, qa: 2 });
+  assert.deepEqual((await new Repo(run.id).files()).sort(), ["one.sh", "three.sh", "two.sh"]);
+  const board = readBoard(store.events(run.id), run.tasks);
+  assert.equal(board.seats.get("generalist"), 3);
+  assert.equal(board.seats.get("qa"), 2);
+  assert.deepEqual(board.results.map((r) => r.tester).sort(), ["qa:happy", "qa:sad"]);
+});
+
 test("two processes cannot work on the same run", () => {
   const dir = join(home, "claimed");
   const release = claim(dir);
@@ -185,7 +227,7 @@ test("a job survives a usage limit, a rejected comment and a failed review", asy
   const replies: Record<string, (work: Assignment<unknown>, turn: number) => unknown> = {
     lead: () => ({ name: "greeting", kind: "script", summary: "", criteria: [{ id: "greets", statement: "says hi" }], outOfScope: [], cannotVerify: [], decisions: ["lowercase"] }),
     architect: () => ({
-      stack: "sh", rationale: "", contracts: "", setup: "", checks: ["test \"$(sh hi.sh)\" = hi"], runInstructions: "sh hi.sh", verification: "", verifiers: ["qa"], fixer: "generalist",
+      stack: "sh", rationale: "", contracts: "", setup: "", checks: ["test \"$(sh hi.sh)\" = hi"], runInstructions: "sh hi.sh", verification: "", verifiers: [{ role: "qa", focus: "all", covers: "everything" }], fixer: "generalist",
       tasks: [{ id: "hi", title: "Greet", role: "generalist", instructions: "", paths: ["hi.sh"], dependsOn: [], checks: ["sh hi.sh"] }],
     }),
     generalist: ({ cwd, resume: session }, turn) => {

@@ -3,7 +3,7 @@ import Markdown from "react-markdown";
 import type { Availability, Event, Question, Stage } from "../src/domain.ts";
 import type { Overview } from "../src/server.ts";
 import { call, fileTypes, upload, useEvents, useNow, useOverview } from "./api.ts";
-import { duration, headline, questionsByRole, readBoard, stageNames, stages, type Board, type Strip } from "./board.ts";
+import { duration, headline, questionsBySeat, readBoard, stageNames, stages, type Board, type Strip } from "./board.ts";
 import { Workshop } from "./workshop.tsx";
 
 type Act = (path: string, body?: unknown | (() => Promise<unknown>)) => Promise<boolean>;
@@ -144,7 +144,7 @@ function Home({ overview, act }: { overview: Overview; act: Act }) {
           {runs.map((job) => <JobCard key={job.run.id} job={job} asking={questions.some((q) => q.runId === job.run.id)} />)}
         </nav>
       )}
-      <Workshop team={team} workers={[]} stage={null} away={availability === "away"} watching={null} watch={() => undefined} questions={new Map()} answer={() => undefined} />
+      <Workshop team={team} seats={new Map()} workers={[]} stage={null} away={availability === "away"} watching={null} watch={() => undefined} questions={new Map()} answer={() => undefined} />
     </main>
   );
 }
@@ -169,11 +169,12 @@ function JobPage({ job, overview, act }: { job: Job; overview: Overview; act: Ac
   const [answering, setAnswering] = useState<number | null>(null);
   const live = cursor === null;
   const questions = working ? overview.questions.filter((q) => q.runId === run.id) : [];
-  const asking = questionsByRole(live ? questions : [], run.tasks, overview.team.map((person) => person.id));
   const answered = questions.find((q) => q.id === answering);
   const shown = useMemo(() => (live ? events : events.slice(0, cursor)), [events, cursor, live]);
   const board = useMemo(() => readBoard(shown, run.tasks), [shown, run.tasks]);
   const workers = live && !working ? [] : board.workers;
+  const asking = questionsBySeat(live ? questions : [], workers, run.tasks, overview.team.map((person) => person.id));
+  const seats = useMemo(() => readBoard(events, []).seats, [events]);
   const watch = (role: string | null) => {
     setWatching(role);
     if (role) setTab("activity");
@@ -188,8 +189,8 @@ function JobPage({ job, overview, act }: { job: Job; overview: Overview; act: Ac
       <Chat job={job} events={events} questions={questions} availability={overview.availability} act={act} />
       <main className={overview.availability === "away" ? "floor away" : "floor"}>
         <Progress stage={live ? run.stage : board.stage} />
-        <Workshop team={overview.team} workers={workers} stage={live ? run.stage : board.stage} away={overview.availability === "away"} watching={watching} watch={watch} questions={asking} answer={(question) => setAnswering(question.id)} />
-        {answered && <QuestionDialog key={answered.id} speaker={[...asking].find(([, question]) => question.id === answered.id)?.[0] ?? "team"} question={answered} act={act} close={() => setAnswering(null)} />}
+        <Workshop team={overview.team} seats={seats} workers={workers} stage={live ? run.stage : board.stage} away={overview.availability === "away"} watching={watching} watch={watch} questions={asking} answer={(question) => setAnswering(question.id)} />
+        {answered && <QuestionDialog key={answered.id} speaker={[...asking].find(([, waiting]) => waiting.includes(answered))?.[0].split("#")[0] ?? "team"} question={answered} act={act} close={() => setAnswering(null)} />}
         <Replay events={events} cursor={cursor} move={setCursor} />
         <section className="details">
           <div className="tabs" role="tablist">
@@ -278,7 +279,7 @@ function Chat({ job, events, questions, availability, act }: { job: Job; events:
       <footer>
         {working && (
           <p className="status">
-            <span>{open ? "Waiting for you" : `Working for ${duration((clock - Date.parse(events.findLast((e) => e.type === "stage")?.at ?? new Date(clock).toISOString())) / 1000)}`}</span>
+            <span>{open ? (questions.length > 1 ? `${questions.length} questions for you` : "Waiting for you") : `Working for ${duration((clock - Date.parse(events.findLast((e) => e.type === "stage")?.at ?? new Date(clock).toISOString())) / 1000)}`}</span>
             <button onClick={() => act(`runs/${run.id}/stop`)}>Stop work</button>
           </p>
         )}
@@ -457,8 +458,8 @@ function Activity({ events, role, showAll }: { events: Event[]; role: string | n
 
 function Results({ results }: { results: Board["results"] }) {
   return results.map((result) => (
-    <article key={result.role} className="result">
-      <h2>{result.role}</h2>
+    <article key={result.tester} className="result">
+      <h2>{result.tester.replace(":", ": ").replaceAll("-", " ")}</h2>
       <div className="prose"><Markdown>{result.summary}</Markdown></div>
       <ul>
         {result.findings.map((finding) => <li key={finding.title}><b className={finding.severity}>{finding.severity === "blocking" ? "Must fix" : "Minor"}</b> {finding.title}</li>)}

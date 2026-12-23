@@ -12,7 +12,7 @@ export const stageNames: Record<Stage, string> = {
   done: "Done",
 };
 
-export type Worker = { label: string; role: string; model: string; since: string; doing: string; waiting: boolean };
+export type Worker = { label: string; role: string; seat: number; model: string; since: string; doing: string; waiting: boolean };
 export type Bay = "queued" | "building" | "review" | "merged";
 export type Strip = { task: TrackedTask; bay: Bay; round: number; worker: Worker | null };
 export type Board = {
@@ -21,7 +21,8 @@ export type Board = {
   strips: Strip[];
   costUsd: number;
   paused: string | null;
-  results: { role: string; summary: string; findings: Finding[] }[];
+  seats: Map<string, number>;
+  results: { tester: string; summary: string; findings: Finding[] }[];
 };
 
 const subject = (label: string) => label.split(":")[1] ?? null;
@@ -30,6 +31,7 @@ export function readBoard(events: Event[], tasks: TrackedTask[]): Board {
   const workers = new Map<string, Worker>();
   const progress = new Map<string, { bay: Bay; round: number }>();
   const results: Board["results"] = [];
+  const seats = new Map<string, number>();
   let stage: Stage = "intake";
   let costUsd = 0;
   let paused: string | null = null;
@@ -43,7 +45,11 @@ export function readBoard(events: Event[], tasks: TrackedTask[]): Board {
         if (stage === "verify") results.length = 0;
         break;
       case "agent.started": {
-        workers.set(event.agent, { label: event.label, role: event.role, model: event.model, since: event.at, doing: "Reading the assignment", waiting: false });
+        const taken = [...workers.values()].filter((w) => w.role === event.role).map((w) => w.seat);
+        let seat = 0;
+        while (taken.includes(seat)) seat++;
+        seats.set(event.role, Math.max(seats.get(event.role) ?? 1, seat + 1));
+        workers.set(event.agent, { label: event.label, role: event.role, seat, model: event.model, since: event.at, doing: "Reading the assignment", waiting: false });
         const task = subject(event.label);
         if (task) {
           const before = progress.get(task);
@@ -72,7 +78,7 @@ export function readBoard(events: Event[], tasks: TrackedTask[]): Board {
         progress.set(event.task, { bay: "merged", round: progress.get(event.task)?.round ?? 1 });
         break;
       case "verdict":
-        if (event.role !== "reviewer") results.push({ role: event.role, summary: event.summary, findings: event.findings });
+        if (event.role !== "reviewer") results.push({ tester: event.agent, summary: event.summary, findings: event.findings });
         break;
       case "run.paused":
         paused = event.reason;
@@ -87,15 +93,18 @@ export function readBoard(events: Event[], tasks: TrackedTask[]): Board {
     ...(progress.get(task.id) ?? { bay: "queued" as const, round: 0 }),
     worker: active.find((w) => subject(w.label) === task.id) ?? null,
   }));
-  return { stage, workers: active, strips, costUsd, paused, results };
+  return { stage, workers: active, strips, costUsd, paused, seats, results };
 }
 
-export function questionsByRole(questions: Question[], tasks: TrackedTask[], team: string[]): Map<string, Question> {
-  const asking = new Map<string, Question>();
+export const seatKey = (role: string, seat: number) => `${role}#${seat}`;
+
+export function questionsBySeat(questions: Question[], workers: Worker[], tasks: TrackedTask[], team: string[]): Map<string, Question[]> {
+  const asking = new Map<string, Question[]>();
   for (const question of questions) {
-    const role = tasks.find((task) => task.id === question.agent)?.role ?? question.agent.split(":")[0] ?? "";
-    const speaker = team.includes(role) ? role : "lead";
-    if (!asking.has(speaker)) asking.set(speaker, question);
+    const worker = workers.find((w) => w.label === question.agent);
+    const role = worker?.role ?? tasks.find((task) => task.id === question.agent)?.role ?? "lead";
+    const key = seatKey(team.includes(role) ? role : "lead", worker?.seat ?? 0);
+    asking.set(key, [...(asking.get(key) ?? []), question]);
   }
   return asking;
 }

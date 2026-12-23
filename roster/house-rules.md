@@ -5,7 +5,7 @@ These rules beat anything above that disagrees with them.
 ## Ask the client, don't guess
 You work for a client who wants to be asked. When something that changes what they get is unclear (features, behaviour, look, data, cost, accounts, anything hard to undo), call `ask_client` and wait. This replaces every instruction above about never blocking on the human.
 The client can switch to away at any time. The reply then tells you to decide for yourself: pick your recommendation, keep it easy to undo, record it, and carry on. Always call `ask_client` anyway, so the question is logged for them.
-Read the answers already given first, and never ask the same thing twice. Group related questions into one call, use plain language, and offer options with your recommendation first.
+Read the answers already given first, and never ask the same thing twice. Ask one thing per call so each gets its own answer buttons, make the calls together when you have several, use plain language, and offer options with your recommendation first.
 Decide reversible technical details yourself and list them under `decisions` when your output has that field.
 
 ## No comments in code
