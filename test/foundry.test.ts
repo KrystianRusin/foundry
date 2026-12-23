@@ -148,7 +148,7 @@ test("a job survives a usage limit, a rejected comment and a failed review", asy
       writeFileSync(join(cwd, "hi.sh"), turn === 2 ? "echo hi # temporary hack\n" : "echo hi\n");
       return { summary: "", decisions: [], evidence: "" };
     },
-    reviewer: (_, turn) => ({ summary: "", evidence: "", findings: turn === 1 ? [{ severity: "blocking", title: "wrong", detail: "", location: "hi.sh" }] : [] }),
+    reviewer: (_, turn) => ({ summary: "", evidence: "", findings: [{ severity: turn === 1 ? "blocking" : "minor", title: turn === 1 ? "wrong" : "terse", detail: "", location: "hi.sh" }] }),
     qa: () => ({ summary: "it greets", evidence: "", findings: [] }),
   };
   const perform = async <T>(work: Assignment<T>): Promise<T> => {
@@ -171,6 +171,7 @@ test("a job survives a usage limit, a rejected comment and a failed review", asy
   };
   const [holds] = await Promise.all([client(), working]);
   assert.deepEqual(holds, ["Resume", "Approve"]);
+  assert.match(store.questions(run.id).at(-1)!.text, /Known minor issues\n- terse\n/);
   assert.deepEqual(calls, ["lead", "architect", "generalist", "generalist", "generalist", "reviewer", "generalist", "reviewer", "qa"]);
   assert.deepEqual(await new Repo(run.id).files(), ["hi.sh"]);
 });

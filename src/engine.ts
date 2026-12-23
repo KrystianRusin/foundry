@@ -362,8 +362,9 @@ export class Engine {
   }
 
   async #acceptance(): Promise<Stage> {
-    const minor = this.#run.verdicts.flatMap(({ verdict }) => verdict.findings);
     const events = this.#store.events(this.#run.id);
+    const latest = new Map(events.flatMap((e) => (e.type === "verdict" ? [[e.agent, e.findings] as const] : [])));
+    const minor = [...latest.values()].flat().filter((f) => f.severity === "minor");
     const decisions = events.flatMap((e) => (e.type === "decision" ? [e.text] : []));
     const text = [
       `${this.#brief.name} is ready for you to try.`,
