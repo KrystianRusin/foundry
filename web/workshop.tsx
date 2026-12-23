@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
-import type { Stage } from "../src/domain.ts";
+import type { Question, Stage } from "../src/domain.ts";
 import type { Overview } from "../src/server.ts";
-import { activity, stages, type Worker } from "./board.ts";
+import { activity, spoken, stages, type Worker } from "./board.ts";
 
 type Teammate = Overview["team"][number];
 type Point = [x: number, y: number, z: number];
@@ -68,10 +68,11 @@ function arrange(team: Teammate[]): Station[] {
     .sort((a, b) => a.x + a.y - b.x - b.y);
 }
 
-function Bench({ station, worker, watched, watch }: { station: Station; worker: Worker | null; watched: boolean; watch: () => void }) {
+function Bench({ station, worker, question, watched, choose }: { station: Station; worker: Worker | null; question: Question | null; watched: boolean; choose: () => void }) {
   const { person, x, y, look } = station;
-  const busy = worker !== null && !worker.waiting;
-  const state = worker?.waiting ? "asking" : busy ? "busy" : "idle";
+  const asks = question !== null || worker?.waiting === true;
+  const busy = worker !== null && !asks;
+  const state = asks ? "asking" : busy ? "busy" : "idle";
   const px = x + 0.75;
   return (
     <g
@@ -79,12 +80,12 @@ function Bench({ station, worker, watched, watch }: { station: Station; worker: 
       role="button"
       tabIndex={0}
       aria-pressed={watched}
-      aria-label={`${person.title}, ${worker ? (worker.waiting ? "waiting for you" : activity(worker.doing)) : "idle"}`}
-      onClick={watch}
+      aria-label={`${person.title}, ${asks ? "has a question for you" : worker ? activity(worker.doing) : "idle"}`}
+      onClick={choose}
       onKeyDown={(event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
-        watch();
+        choose();
       }}
     >
       <title>{`${person.title}: ${person.hireFor}`}</title>
@@ -137,7 +138,7 @@ function Product({ stage }: { stage: Stage }) {
   );
 }
 
-export function Workshop({ team, workers, stage, away, watching, watch }: { team: Teammate[]; workers: Worker[]; stage: Stage | null; away: boolean; watching: string | null; watch: (role: string | null) => void }) {
+export function Workshop({ team, workers, stage, away, watching, watch, questions, answer }: { team: Teammate[]; workers: Worker[]; stage: Stage | null; away: boolean; watching: string | null; watch: (role: string | null) => void; questions: Map<string, Question>; answer: (question: Question) => void }) {
   const stations = arrange(team);
   const workerAt = (id: string) => workers.filter((w) => w.role === id).sort((a, b) => Number(b.waiting) - Number(a.waiting))[0] ?? null;
   const { width, depth } = floor;
@@ -157,7 +158,12 @@ export function Workshop({ team, workers, stage, away, watching, watch }: { team
             station={station}
             worker={workerAt(station.person.id)}
             watched={watching === station.person.id}
-            watch={() => watch(watching === station.person.id ? null : station.person.id)}
+            question={questions.get(station.person.id) ?? null}
+            choose={() => {
+              const question = questions.get(station.person.id);
+              if (question) answer(question);
+              else watch(watching === station.person.id ? null : station.person.id);
+            }}
           />
         ))}
         <Box at={[0.5, 8.6, 0]} size={[width - 1, 1.05, 0.5]} color="#5c6796" />
@@ -167,13 +173,18 @@ export function Workshop({ team, workers, stage, away, watching, watch }: { team
       </svg>
       {stations.map(({ person, x, y }) => {
         const worker = workerAt(person.id);
-        if (!worker) return null;
+        const question = questions.get(person.id);
+        if (!worker && !question) return null;
         const [left, top] = project([x + 1.1, y + 0.4, 2.15]);
-        return (
-          <p key={person.id} className={`bubble${worker.waiting ? " asking" : ""}`} style={{ left: `${(left / view.width) * 100}%`, top: `${(top / view.height) * 100}%` }}>
-            {worker.waiting ? "I have a question for you" : activity(worker.doing)}
-          </p>
-        );
+        const place = { left: `${(left / view.width) * 100}%`, top: `${(top / view.height) * 100}%` };
+        if (question)
+          return (
+            <button key={person.id} className="bubble asking" style={place} onClick={() => answer(question)}>
+              <span>{spoken(question)}</span>
+              <u>Answer</u>
+            </button>
+          );
+        return worker && <p key={person.id} className={`bubble${worker.waiting ? " asking" : ""}`} style={place}>{worker.waiting ? "I have a question" : activity(worker.doing)}</p>;
       })}
     </div>
   );

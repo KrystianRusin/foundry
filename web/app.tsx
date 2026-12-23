@@ -3,7 +3,7 @@ import Markdown from "react-markdown";
 import type { Availability, Event, Question, Stage } from "../src/domain.ts";
 import type { Overview } from "../src/server.ts";
 import { call, useEvents, useNow, useOverview } from "./api.ts";
-import { duration, headline, readBoard, stageNames, stages, type Board, type Strip } from "./board.ts";
+import { duration, headline, questionsByRole, readBoard, stageNames, stages, type Board, type Strip } from "./board.ts";
 import { Workshop } from "./workshop.tsx";
 
 type Act = (path: string, body?: unknown) => Promise<boolean>;
@@ -99,7 +99,7 @@ function Home({ overview, act }: { overview: Overview; act: Act }) {
           {runs.map((job) => <JobCard key={job.run.id} job={job} asking={questions.some((q) => q.runId === job.run.id)} />)}
         </nav>
       )}
-      <Workshop team={team} workers={[]} stage={null} away={availability === "away"} watching={null} watch={() => undefined} />
+      <Workshop team={team} workers={[]} stage={null} away={availability === "away"} watching={null} watch={() => undefined} questions={new Map()} answer={() => undefined} />
     </main>
   );
 }
@@ -121,7 +121,11 @@ function JobPage({ job, overview, act }: { job: Job; overview: Overview; act: Ac
   const [cursor, setCursor] = useState<number | null>(null);
   const [watching, setWatching] = useState<string | null>(null);
   const [tab, setTab] = useState<"tasks" | "activity" | "results">("tasks");
+  const [answering, setAnswering] = useState<number | null>(null);
   const live = cursor === null;
+  const questions = working ? overview.questions.filter((q) => q.runId === run.id) : [];
+  const asking = questionsByRole(live ? questions : [], run.tasks, overview.team.map((person) => person.id));
+  const answered = questions.find((q) => q.id === answering);
   const shown = useMemo(() => (live ? events : events.slice(0, cursor)), [events, cursor, live]);
   const board = useMemo(() => readBoard(shown, run.tasks), [shown, run.tasks]);
   const workers = live && !working ? [] : board.workers;
@@ -136,10 +140,11 @@ function JobPage({ job, overview, act }: { job: Job; overview: Overview; act: Ac
   ];
   return (
     <div className="job">
-      <Chat job={job} events={events} questions={overview.questions.filter((q) => q.runId === run.id)} availability={overview.availability} act={act} />
+      <Chat job={job} events={events} questions={questions} availability={overview.availability} act={act} />
       <main className={overview.availability === "away" ? "floor away" : "floor"}>
         <Progress stage={live ? run.stage : board.stage} />
-        <Workshop team={overview.team} workers={workers} stage={live ? run.stage : board.stage} away={overview.availability === "away"} watching={watching} watch={watch} />
+        <Workshop team={overview.team} workers={workers} stage={live ? run.stage : board.stage} away={overview.availability === "away"} watching={watching} watch={watch} questions={asking} answer={(question) => setAnswering(question.id)} />
+        {answered && <QuestionDialog key={answered.id} speaker={[...asking].find(([, question]) => question.id === answered.id)?.[0] ?? "team"} question={answered} act={act} close={() => setAnswering(null)} />}
         <Replay events={events} cursor={cursor} move={setCursor} />
         <section className="details">
           <div className="tabs" role="tablist">
@@ -177,7 +182,7 @@ function Chat({ job, events, questions, availability, act }: { job: Job; events:
   const { run, working } = job;
   const end = useRef<HTMLDivElement>(null);
   const answers = useMemo(() => new Map(events.flatMap((e) => (e.type === "question.answered" ? [[e.question, e] as const] : []))), [events]);
-  const open = working ? questions[0] : undefined;
+  const open = questions[0];
   const clock = useNow(working);
   const paused = events.findLast((e) => e.type === "run.paused");
   const messages = events.flatMap((event): ReactNode[] => {
@@ -215,9 +220,7 @@ function Chat({ job, events, questions, availability, act }: { job: Job; events:
         {open && (
           <Message from={open.agent} asking>
             <LongText text={open.text} />
-            <div className="options">
-              {open.options.map((option, i) => <button key={option} className={i === 0 ? "primary" : undefined} onClick={() => act(`questions/${open.id}`, { answer: option })}>{option}</button>)}
-            </div>
+            <Options question={open} act={act} />
           </Message>
         )}
         {!working && run.stage !== "done" && <p className="milestone">Stopped{paused?.type === "run.paused" ? `: ${paused.reason}` : ""}</p>}
@@ -235,7 +238,7 @@ function Chat({ job, events, questions, availability, act }: { job: Job; events:
           <Composer
             key={open?.id ?? "note"}
             label={open ? `Reply to ${open.agent.split(":")[0]}` : "Message the team"}
-            placeholder={open ? (open.kind === "question" ? "Or answer in your own words" : "Or say what to change") : "Tell the team something. They'll see it on their next assignment."}
+            placeholder={open ? replyHint(open) : "Tell the team something. They'll see it on their next assignment."}
             button="Send"
             rows={2}
             send={send}
@@ -245,6 +248,38 @@ function Chat({ job, events, questions, availability, act }: { job: Job; events:
         <Presence value={availability} act={act} />
       </footer>
     </section>
+  );
+}
+
+const replyHint = (question: Question) => (question.kind === "question" ? "Or answer in your own words" : "Or say what to change");
+
+function Options({ question, act }: { question: Question; act: Act }) {
+  return (
+    <div className="options">
+      {question.options.map((option, i) => (
+        <button key={option} className={i === 0 ? "primary" : undefined} onClick={() => act(`questions/${question.id}`, { answer: option })}>{option}</button>
+      ))}
+    </div>
+  );
+}
+
+function QuestionDialog({ speaker, question, act, close }: { speaker: string; question: Question; act: Act; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  return (
+    <dialog ref={dialog} className="question" aria-labelledby="speaker" onClose={close} onClick={(event) => event.target === dialog.current && dialog.current?.close()}>
+      <div className="sheet">
+        <button onClick={() => dialog.current?.close()}>Later</button>
+        <h2 id="speaker">{speaker}</h2>
+        <div className="prose"><Markdown>{question.text}</Markdown></div>
+        <Options question={question} act={act} />
+        {question.agent !== "engine" && (
+          <Composer label="Your answer" placeholder={replyHint(question)} button="Send" rows={2} send={(answer) => act(`questions/${question.id}`, { answer })} />
+        )}
+      </div>
+    </dialog>
   );
 }
 

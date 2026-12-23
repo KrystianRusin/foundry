@@ -27,6 +27,7 @@ The engine is ordinary code. It controls the stages, commits and retries, and ag
 ## Available and away
 
 - **Available:** agents ask you and wait.
+  Click the bubble above whoever is asking, or reply in the chat.
 - **Away:** agents choose what they would have recommended, log it, and carry on. Plans are approved automatically.
 
 Sign-off, usage limits, and tasks that keep failing always wait for you. You can switch at any moment, which also releases questions that are already waiting.

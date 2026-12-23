@@ -1,4 +1,4 @@
-import type { Event, Finding, Stage, TrackedTask } from "../src/domain.ts";
+import type { Event, Finding, Question, Stage, TrackedTask } from "../src/domain.ts";
 
 export const stages: Stage[] = ["intake", "design", "approval", "build", "verify", "acceptance", "publish", "done"];
 export const stageNames: Record<Stage, string> = {
@@ -88,6 +88,21 @@ export function readBoard(events: Event[], tasks: TrackedTask[]): Board {
     worker: active.find((w) => subject(w.label) === task.id) ?? null,
   }));
   return { stage, workers: active, strips, costUsd, paused, results };
+}
+
+export function questionsByRole(questions: Question[], tasks: TrackedTask[], team: string[]): Map<string, Question> {
+  const asking = new Map<string, Question>();
+  for (const question of questions) {
+    const role = tasks.find((task) => task.id === question.agent)?.role ?? question.agent.split(":")[0] ?? "";
+    const speaker = team.includes(role) ? role : "lead";
+    if (!asking.has(speaker)) asking.set(speaker, question);
+  }
+  return asking;
+}
+
+export function spoken(question: Question): string {
+  if (question.kind === "approval") return "The plan is ready. Want to look it over?";
+  return question.text.split("\n")[0]?.replace(/[*`#]/g, "").trim() ?? "";
 }
 
 export function activity(doing: string): string {

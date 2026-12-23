@@ -122,6 +122,13 @@ progress::-moz-progress-bar { background: var(--hot); }
 .bubble { position: absolute; z-index: 1; width: max-content; max-width: 13rem; padding: 0.35rem 0.7rem; border: 2px solid var(--ink); border-radius: 12px; background: var(--paper); font-size: 0.9rem; font-weight: 600; line-height: 1.25; transform: translate(-50%, calc(-100% - 7px)); pointer-events: none; overflow-wrap: anywhere; }
 .bubble::after { content: ""; position: absolute; bottom: -7px; left: calc(50% - 5px); width: 10px; height: 10px; border: solid var(--ink); border-width: 0 2px 2px 0; background: inherit; transform: rotate(45deg); }
 .bubble.asking { background: var(--hot); }
+button.bubble { pointer-events: auto; text-align: left; }
+button.bubble:hover:not(:disabled) { z-index: 2; background: #ff7048; }
+button.bubble:active:not(:disabled) { transform: translate(-50%, calc(-100% - 6px)); }
+.bubble span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.question { width: min(40rem, 94vw); }
+.question h2 { margin-bottom: 0.5rem; font-size: 1.3rem; text-transform: capitalize; }
+.question .options { margin-bottom: 1rem; }
 
 .replay { display: flex; align-items: center; gap: 0.8rem; margin: 0.5rem 0 1rem; padding: 0.45rem 0.6rem; border-radius: 14px; background: var(--paper); }
 .replay input { flex: 1; min-width: 3rem; accent-color: var(--hot); }
