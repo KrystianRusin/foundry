@@ -54,9 +54,9 @@ progress::-moz-progress-bar { background: var(--hot); }
 .composer .primary { margin-left: auto; }
 .composer .attach { margin-left: auto; }
 .composer .attach + .primary { margin-left: 0; }
-.pictures { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 0.75rem; }
-.pictures li { display: grid; gap: 0.3rem; justify-items: center; }
-.pictures img { height: 7rem; border-radius: 10px; }
+.attached { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 0.75rem; }
+.attached li { display: grid; gap: 0.3rem; justify-items: center; }
+.attached :is(img, video) { height: 7rem; border-radius: 10px; }
 .reference { align-self: flex-end; max-width: 60%; max-height: 16rem; border-radius: 16px; }
 .presence { display: inline-flex; align-items: center; gap: 0.6rem; cursor: pointer; }
 .presence input { position: absolute; opacity: 0; }

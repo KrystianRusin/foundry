@@ -2,8 +2,18 @@ import { useCallback, useEffect, useState } from "react";
 import type { Event } from "../src/domain.ts";
 import type { Overview } from "../src/server.ts";
 
-export async function call<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`/api/${path}`, body === undefined ? undefined : { method: "POST", body: JSON.stringify(body) });
+export const fileTypes = ["image/png", "image/jpeg", "image/webp", "video/mp4", "video/quicktime", "video/webm"];
+
+export async function upload(file: File): Promise<string> {
+  return (await request<{ id: string }>("attachments", { method: "POST", body: file, headers: { "content-type": file.type } })).id;
+}
+
+export function call<T>(path: string, body?: unknown): Promise<T> {
+  return request(path, body === undefined ? undefined : { method: "POST", body: JSON.stringify(body) });
+}
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(`/api/${path}`, options);
   if (!response.ok) {
     const { error } = await response.json().catch(() => ({ error: `The server replied ${response.status}` }));
     throw new Error(error);

@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import Markdown from "react-markdown";
 import type { Availability, Event, Question, Stage } from "../src/domain.ts";
 import type { Overview } from "../src/server.ts";
-import { call, useEvents, useNow, useOverview } from "./api.ts";
+import { call, fileTypes, upload, useEvents, useNow, useOverview } from "./api.ts";
 import { duration, headline, questionsByRole, readBoard, stageNames, stages, type Board, type Strip } from "./board.ts";
 import { Workshop } from "./workshop.tsx";
 
-type Act = (path: string, body?: unknown) => Promise<boolean>;
+type Act = (path: string, body?: unknown | (() => Promise<unknown>)) => Promise<boolean>;
 type Job = Overview["runs"][number];
 
 const jobInAddress = () => decodeURIComponent(location.hash.slice(1)) || null;
@@ -27,7 +27,7 @@ export function App() {
 
   const act: Act = async (path, body = {}) => {
     try {
-      const result = await call<{ id?: string }>(path, body);
+      const result = await call<{ id?: string }>(path, typeof body === "function" ? await body() : body);
       setProblem(null);
       await refresh();
       if (result.id) goTo(result.id);
@@ -60,31 +60,23 @@ function Presence({ value, act }: { value: Availability; act: Act }) {
   );
 }
 
-const readPicture = (file: File) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-
-function Composer({ label, placeholder, button, rows, send, takesPictures = false, children }: { label: string; placeholder: string; button: string; rows: number; send: (text: string, pictures: string[]) => Promise<boolean>; takesPictures?: boolean; children?: ReactNode }) {
+function Composer({ label, placeholder, button, rows, send, takesFiles = false, children }: { label: string; placeholder: string; button: string; rows: number; send: (text: string, files: File[]) => Promise<boolean>; takesFiles?: boolean; children?: ReactNode }) {
   const [text, setText] = useState("");
-  const [pictures, setPictures] = useState<string[]>([]);
+  const [files, setFiles] = useState<{ file: File; url: string }[]>([]);
   const [sending, setSending] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
-  const attach = async (files: FileList) => {
-    const images = [...files].filter((file) => /^image\/(png|jpeg|webp)$/.test(file.type));
-    const added = await Promise.all(images.map(readPicture));
-    setPictures((known) => [...known, ...added].slice(0, 6));
+  const add = (chosen: FileList) => {
+    const accepted = [...chosen].filter((file) => fileTypes.includes(file.type));
+    setFiles((known) => [...known, ...accepted.map((file) => ({ file, url: URL.createObjectURL(file) }))].slice(0, 6));
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!text.trim() || sending) return;
     setSending(true);
-    if (await send(text, pictures)) {
+    if (await send(text, files.map(({ file }) => file))) {
       setText("");
-      setPictures([]);
+      files.forEach(({ url }) => URL.revokeObjectURL(url));
+      setFiles([]);
     }
     setSending(false);
   };
@@ -98,40 +90,40 @@ function Composer({ label, placeholder, button, rows, send, takesPictures = fals
       className="composer"
       onSubmit={submit}
       onPaste={(event) => {
-        if (!takesPictures || event.clipboardData.files.length === 0) return;
+        if (!takesFiles || event.clipboardData.files.length === 0) return;
         event.preventDefault();
-        void attach(event.clipboardData.files);
+        add(event.clipboardData.files);
       }}
-      onDragOver={(event) => takesPictures && event.preventDefault()}
+      onDragOver={(event) => takesFiles && event.preventDefault()}
       onDrop={(event) => {
-        if (!takesPictures || event.dataTransfer.files.length === 0) return;
+        if (!takesFiles || event.dataTransfer.files.length === 0) return;
         event.preventDefault();
-        void attach(event.dataTransfer.files);
+        add(event.dataTransfer.files);
       }}
     >
       <textarea aria-label={label} placeholder={placeholder} rows={rows} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={sendOnEnter} />
-      {pictures.length > 0 && (
-        <ul className="pictures">
-          {pictures.map((picture, i) => (
-            <li key={i}>
-              <img src={picture} alt={`Picture ${i + 1}`} />
-              <button type="button" onClick={() => setPictures(pictures.filter((_, other) => other !== i))}>Remove</button>
+      {files.length > 0 && (
+        <ul className="attached">
+          {files.map(({ file, url }) => (
+            <li key={url}>
+              {file.type.startsWith("video/") ? <video src={url} muted autoPlay loop playsInline /> : <img src={url} alt={file.name} />}
+              <button type="button" onClick={() => setFiles(files.filter((other) => other.url !== url))}>Remove</button>
             </li>
           ))}
         </ul>
       )}
       <div>
         {children}
-        {takesPictures && (
+        {takesFiles && (
           <>
-            <input ref={picker} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onChange={(e) => {
-              if (e.target.files) void attach(e.target.files);
+            <input ref={picker} type="file" accept={fileTypes.join(",")} multiple hidden onChange={(e) => {
+              if (e.target.files) add(e.target.files);
               e.target.value = "";
             }} />
-            <button type="button" className="attach" onClick={() => picker.current?.click()}>Add pictures</button>
+            <button type="button" className="attach" onClick={() => picker.current?.click()}>Add pictures or video</button>
           </>
         )}
-        <button className="primary" disabled={sending || !text.trim()}>{button}</button>
+        <button className="primary" disabled={sending || !text.trim()}>{sending && files.length ? "Uploading" : button}</button>
       </div>
     </form>
   );
@@ -142,7 +134,7 @@ function Home({ overview, act }: { overview: Overview; act: Act }) {
   return (
     <main className="home">
       <h1>What should we build?</h1>
-      <Composer label="What should we build?" placeholder="Describe an app, a game, a tool, a script. Rough ideas are fine." button="Build it" rows={3} takesPictures send={(prompt, pictures) => act("runs", { prompt, pictures })}>
+      <Composer label="What should we build?" placeholder="Describe an app, a game, a tool, a script. Rough ideas are fine." button="Build it" rows={3} takesFiles send={(prompt, files) => act("runs", async () => ({ prompt, attachments: await Promise.all(files.map(upload)) }))}>
         <Presence value={availability} act={act} />
       </Composer>
       {runs.length > 0 && (
@@ -267,7 +259,10 @@ function Chat({ job, events, questions, availability, act }: { job: Job; events:
       </header>
       <div className="messages" aria-live="polite">
         <Message from="you">{run.prompt}</Message>
-        {job.pictures.map((name) => <img key={name} className="reference" src={`/api/runs/${run.id}/pictures/${name}`} alt="Picture you attached" />)}
+        {job.attachments.map((name) => {
+          const source = `/api/runs/${run.id}/attachments/${name}`;
+          return /\.(mp4|mov|webm)$/.test(name) ? <video key={name} className="reference" src={source} controls muted /> : <img key={name} className="reference" src={source} alt="Picture you attached" />;
+        })}
         {messages}
         {open && (
           <Message from={open.agent} asking>

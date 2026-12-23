@@ -24,7 +24,7 @@ Then open http://localhost:4170. Everything also works in a terminal: `npm run f
 
 The engine is ordinary code. It controls the stages, commits and retries, and agents only do the work that needs judgement. A stopped job resumes from its last finished stage and keeps merged tasks. Work inside an unmerged task starts again.
 
-You can paste, drop or pick up to six pictures with your request, and every agent can look at them.
+You can paste, drop or pick up to six pictures or videos with your request, up to 300 MB each. Agents cannot play video, so Foundry turns each one into up to 32 still frames in order, without sound. This needs ffmpeg.
 
 ## Available and away
 

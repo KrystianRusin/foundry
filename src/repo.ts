@@ -1,11 +1,9 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.ts";
 import { execute } from "./shell.ts";
 
 const dependencyFolders = ["node_modules/", ".venv/", "__pycache__/", "target/"];
-
-const pictureTypes: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
 
 export class Repo {
   readonly runDir: string;
@@ -19,23 +17,6 @@ export class Repo {
 
   get evidence(): string {
     return join(this.runDir, "evidence");
-  }
-
-  get pictures(): string[] {
-    const folder = join(this.runDir, "pictures");
-    return existsSync(folder) ? readdirSync(folder).sort().map((name) => join(folder, name)) : [];
-  }
-
-  addPictures(dataUrls: string[]): void {
-    const folder = join(this.runDir, "pictures");
-    const files = dataUrls.map((url, i) => {
-      const [, type = "", data = ""] = url.match(/^data:([a-z/]+);base64,([A-Za-z0-9+/=]+)$/) ?? [];
-      const extension = pictureTypes[type];
-      if (!extension) throw new Error("Pictures must be PNG, JPEG or WebP");
-      return { path: join(folder, `${i + 1}.${extension}`), content: Buffer.from(data, "base64") };
-    });
-    if (files.length) mkdirSync(folder, { recursive: true });
-    for (const { path, content } of files) writeFileSync(path, content);
   }
 
   async #git(where: { gitDir: string; tree: string }, ...args: string[]): Promise<string> {

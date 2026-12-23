@@ -14,6 +14,7 @@ export const config = {
   browsers: join(homedir(), ".cache", "ms-playwright"),
   port: Number(process.env.FOUNDRY_PORT ?? 4170),
   website: join(root, "dist"),
+  attachmentLimitBytes: 300 * 1024 ** 2,
   parallelBuilders: 3,
   roundsBeforeAsking: 3,
   commandTimeoutMs: 10 * 60_000,

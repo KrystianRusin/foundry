@@ -1,10 +1,11 @@
 import type { Assignment } from "../src/agent.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { test } from "node:test";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -13,6 +14,7 @@ const home = mkdtempSync(join(tmpdir(), "foundry-"));
 process.env.FOUNDRY_HOME = home;
 const { isInside, LimitReached, mustStop } = await import("../src/agent.ts");
 const { commentsIn, isBanned } = await import("../src/comments.ts");
+const { attach, attachmentPath, attachments, describeAttachments, receive } = await import("../src/attachments.ts");
 const { claim } = await import("../src/claim.ts");
 const { overlaps, planProblems, readyTasks } = await import("../src/domain.ts");
 const { Engine, newRun } = await import("../src/engine.ts");
@@ -20,7 +22,7 @@ const { Phone, resume } = await import("../src/phone.ts");
 const { Repo } = await import("../src/repo.ts");
 const { roster } = await import("../src/roster.ts");
 const { dashboard } = await import("../src/server.ts");
-const { sandboxed } = await import("../src/shell.ts");
+const { execute, sandboxed } = await import("../src/shell.ts");
 const { Store } = await import("../src/store.ts");
 
 const task = (id: string, paths: string[], dependsOn: string[] = [], status: "pending" | "done" = "pending") => ({
@@ -176,12 +178,24 @@ test("a job survives a usage limit, a rejected comment and a failed review", asy
   assert.deepEqual(await new Repo(run.id).files(), ["hi.sh"]);
 });
 
-test("pictures reach the team and nothing else is accepted", () => {
-  const repo = new Repo("pictures-test");
-  assert.deepEqual(repo.pictures, []);
-  assert.throws(() => repo.addPictures(["data:text/html;base64,PGI+"]), /PNG, JPEG or WebP/);
-  repo.addPictures(["data:image/png;base64,iVBORw0KGgo="]);
-  assert.deepEqual(repo.pictures, [join(repo.runDir, "pictures", "1.png")]);
+test("pictures and videos reach the team, and a failed one leaves nothing behind", async () => {
+  const runDir = join(home, "attachments-test");
+  mkdirSync(runDir);
+  await assert.rejects(receive("text/html", Readable.from([Buffer.from("<b>")])), /Attach PNG/);
+  const clip = join(runDir, "clip.webm");
+  assert.equal((await execute("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=duration=3:size=270x480:rate=10", clip])).code, 0);
+  const video = await receive("video/webm", createReadStream(clip));
+  const picture = await receive("image/png", Readable.from([Buffer.from("picture")]));
+  const broken = await receive("video/mp4", Readable.from([Buffer.from("not a video")]));
+  await assert.rejects(attach(runDir, [picture, broken]), /could not be read/);
+  assert.deepEqual(attachments(runDir), []);
+  await attach(runDir, [picture, video]);
+  assert.deepEqual(attachments(runDir), ["1.png", "2.webm"]);
+  const [first, second] = describeAttachments(runDir);
+  assert.match(first!, /^Picture: .*1\.png$/);
+  assert.match(second!, /01-from-0\.0s-to-2\.0s\.jpg\n.*02-from-2\.0s-to-3\.0s\.jpg$/);
+  assert.throws(() => attachmentPath(runDir, "../repo"), /No such attachment/);
+  await assert.rejects(attach(runDir, ["../../secret.png"]), /missing/);
 });
 
 test("the dashboard refuses other websites", async () => {

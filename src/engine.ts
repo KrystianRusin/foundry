@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { z } from "zod";
 import { assign, LimitReached } from "./agent.ts";
+import { describeAttachments } from "./attachments.ts";
 import { bannedComments } from "./comments.ts";
 import { config } from "./config.ts";
 import { Brief, Plan, Report, Verdict, planProblems, readyTasks, type Finding, type Question, type Run, type Stage, type TrackedTask } from "./domain.ts";
@@ -126,11 +127,12 @@ export class Engine {
 
   #background(): string {
     const { prompt, feedback, brief } = this.#run;
-    const { pictures } = this.#repo;
+    const attached = describeAttachments(this.#repo.runDir);
     const answers = this.#store.questions(this.#run.id).filter((q) => q.kind === "question" && q.answer !== null);
     return [
       section("The client's request", prompt),
-      ...(pictures.length ? [section("Pictures from the client", `Look at each one with the Read tool before you start.\n${list(pictures)}`)] : []),
+      ...(attached.length ? [section("Attached by the client", `Look at every image with the Read tool before you start.
+${list(attached)}`)] : []),
       section("Questions already answered", list(answers.map((q) => `${q.text}\n  Answer: ${q.answer}`))),
       ...(feedback.length ? [section("Feedback from the client, latest last", list(feedback))] : []),
       ...(brief ? [section("Brief", describeBrief(brief))] : []),
