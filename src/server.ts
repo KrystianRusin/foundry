@@ -29,6 +29,13 @@ const types: Record<string, string> = {
   ".svg": "image/svg+xml",
 };
 
+const Message = z.object({ text: z.string().trim().min(1), attachments: z.array(z.string()).max(6).default([]) });
+
+async function withAttachments(runId: string, text: string, names: string[]): Promise<string> {
+  const added = await attach(join(config.home, runId), names);
+  return added.length ? `${text}\n\nAttached: ${added.join(", ")}` : text;
+}
+
 async function body<T>(request: IncomingMessage, schema: z.ZodType<T>): Promise<T> {
   let text = "";
   for await (const chunk of request) {
@@ -113,8 +120,8 @@ export function dashboard(store: Store): Server {
         if (!store.run(id).tasks.some((task) => task.id === detail)) throw new Error("No such task");
         return void send({ diff: await new Repo(id).taskDiff(detail) });
       case "POST runs": {
-        const { prompt, attachments: names } = await body(request, z.object({ prompt: z.string().trim().min(1), attachments: z.array(z.string()).max(6).default([]) }));
-        const run = newRun(prompt);
+        const { text, attachments: names } = await body(request, Message);
+        const run = newRun(text);
         await attach(join(config.home, run.id), names);
         store.save(run);
         start(run);
@@ -137,15 +144,26 @@ export function dashboard(store: Store): Server {
         return void send({});
       }
       case "POST runs notes": {
-        const { text } = await body(request, z.object({ text: z.string().trim().min(1) }));
+        const { text, attachments: names } = await body(request, Message);
         const engine = engines.get(id);
         if (!engine) throw new Error("Resume this job here before sending the team a note");
-        engine.note(text);
+        engine.note(await withAttachments(id, text, names));
         return void send({});
       }
-      case "POST questions":
-        store.answer(Number(id), (await body(request, z.object({ answer: z.string().trim().min(1) }))).answer);
+      case "POST runs feedback": {
+        const { text, attachments: names } = await body(request, Message);
+        const run = store.run(id);
+        Engine.reopen(store, run, await withAttachments(id, text, names));
+        start(run);
         return void send({});
+      }
+      case "POST questions": {
+        const { text, attachments: names } = await body(request, Message);
+        const question = store.openQuestions().find((open) => open.id === Number(id));
+        if (!question) throw new Error("That question is no longer open");
+        store.answer(question.id, await withAttachments(question.runId, text, names));
+        return void send({});
+      }
       case "POST availability":
         store.availability = (await body(request, z.object({ availability: z.enum(["available", "away"]) }))).availability;
         return void send({});

@@ -60,6 +60,8 @@ function Presence({ value, act }: { value: Availability; act: Act }) {
   );
 }
 
+const message = (text: string, files: File[]) => async () => ({ text, attachments: await Promise.all(files.map(upload)) });
+
 function Composer({ label, placeholder, button, rows, send, takesFiles = false, children }: { label: string; placeholder: string; button: string; rows: number; send: (text: string, files: File[]) => Promise<boolean>; takesFiles?: boolean; children?: ReactNode }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<{ file: File; url: string }[]>([]);
@@ -120,7 +122,7 @@ function Composer({ label, placeholder, button, rows, send, takesFiles = false, 
               if (e.target.files) add(e.target.files);
               e.target.value = "";
             }} />
-            <button type="button" className="attach" onClick={() => picker.current?.click()}>Add pictures or video</button>
+            <button type="button" className="attach" onClick={() => picker.current?.click()}>{children ? "Add pictures or video" : "Attach"}</button>
           </>
         )}
         <button className="primary" disabled={sending || !text.trim()}>{sending && files.length ? "Uploading" : button}</button>
@@ -134,7 +136,7 @@ function Home({ overview, act }: { overview: Overview; act: Act }) {
   return (
     <main className="home">
       <h1>What should we build?</h1>
-      <Composer label="What should we build?" placeholder="Describe an app, a game, a tool, a script. Rough ideas are fine." button="Build it" rows={3} takesFiles send={(prompt, files) => act("runs", async () => ({ prompt, attachments: await Promise.all(files.map(upload)) }))}>
+      <Composer label="What should we build?" placeholder="Describe an app, a game, a tool, a script. Rough ideas are fine." button="Build it" rows={3} takesFiles send={(prompt, files) => act("runs", message(prompt, files))}>
         <Presence value={availability} act={act} />
       </Composer>
       {runs.length > 0 && (
@@ -235,12 +237,13 @@ function Chat({ job, events, questions, availability, act }: { job: Job; events:
         if (!reply) return [];
         return [
           <Message key={event.id} from={event.agent}><LongText text={event.text} /></Message>,
-          <Message key={reply.id} from={reply.by === "client" ? "you" : event.agent}>{reply.by === "client" ? reply.answer : "You were away, so I went with my own recommendation."}</Message>,
+          <Message key={reply.id} from={reply.by === "client" ? "you" : event.agent}>{reply.by === "client" ? <Said runId={run.id} text={reply.answer} /> : "You were away, so I went with my own recommendation."}</Message>,
         ];
       }
       case "client.said":
-        return [<Message key={event.id} from="you">{event.text}</Message>];
+        return [<Message key={event.id} from="you"><Said runId={run.id} text={event.text} /></Message>];
       case "stage":
+        if (event.stage === "intake" && events.some((e) => e.type === "task.finished" && e.id < event.id)) return [<p key={event.id} className="milestone">The lead is going over your feedback.</p>];
         return milestones[event.stage] ? [<p key={event.id} className="milestone">{milestones[event.stage]}</p>] : [];
       default:
         return [];
@@ -250,7 +253,9 @@ function Chat({ job, events, questions, availability, act }: { job: Job; events:
     end.current?.scrollIntoView({ block: "end" });
   }, [messages.length, open?.id]);
 
-  const send = (text: string) => (open ? act(`questions/${open.id}`, { answer: text }) : act(`runs/${run.id}/notes`, { text }));
+  const finished = !working && run.stage === "done";
+  const send = (text: string, files: File[]) => act(open ? `questions/${open.id}` : `runs/${run.id}/${finished ? "feedback" : "notes"}`, message(text, files));
+  const mentioned = new Set(events.flatMap((e) => (e.type === "client.said" ? attachedTo(e.text).names : e.type === "question.answered" ? attachedTo(e.answer).names : [])));
   return (
     <section className="chat" aria-label="Conversation with the team">
       <header>
@@ -259,10 +264,7 @@ function Chat({ job, events, questions, availability, act }: { job: Job; events:
       </header>
       <div className="messages" aria-live="polite">
         <Message from="you">{run.prompt}</Message>
-        {job.attachments.map((name) => {
-          const source = `/api/runs/${run.id}/attachments/${name}`;
-          return /\.(mp4|mov|webm)$/.test(name) ? <video key={name} className="reference" src={source} controls muted /> : <img key={name} className="reference" src={source} alt="Picture you attached" />;
-        })}
+        <Attachments runId={run.id} names={job.attachments.filter((name) => !mentioned.has(name))} />
         {messages}
         {open && (
           <Message from={open.agent} asking>
@@ -281,17 +283,17 @@ function Chat({ job, events, questions, availability, act }: { job: Job; events:
           </p>
         )}
         {!working && run.stage !== "done" && <button className="primary wide" onClick={() => act(`runs/${run.id}/resume`)}>Resume work</button>}
-        {working && open?.agent !== "engine" && (
+        {(finished || (working && open?.agent !== "engine")) && (
           <Composer
-            key={open?.id ?? "note"}
-            label={open ? `Reply to ${open.agent.split(":")[0]}` : "Message the team"}
-            placeholder={open ? replyHint(open) : "Tell the team something. They'll see it on their next assignment."}
+            key={open?.id ?? run.stage}
+            label={open ? `Reply to ${open.agent.split(":")[0]}` : finished ? "What should change?" : "Message the team"}
+            placeholder={open ? replyHint(open) : finished ? "Tried it? Tell the team what to fix, change or add." : "Tell the team something. They'll see it on their next assignment."}
             button="Send"
             rows={2}
+            takesFiles
             send={send}
           />
         )}
-        {run.stage === "done" && <a className="again" href="#">Start another project</a>}
         <Presence value={availability} act={act} />
       </footer>
     </section>
@@ -304,7 +306,7 @@ function Options({ question, act }: { question: Question; act: Act }) {
   return (
     <div className="options">
       {question.options.map((option, i) => (
-        <button key={option} className={i === 0 ? "primary" : undefined} onClick={() => act(`questions/${question.id}`, { answer: option })}>{option}</button>
+        <button key={option} className={i === 0 ? "primary" : undefined} onClick={() => act(`questions/${question.id}`, { text: option })}>{option}</button>
       ))}
     </div>
   );
@@ -323,11 +325,33 @@ function QuestionDialog({ speaker, question, act, close }: { speaker: string; qu
         <div className="prose"><Markdown>{question.text}</Markdown></div>
         <Options question={question} act={act} />
         {question.agent !== "engine" && (
-          <Composer label="Your answer" placeholder={replyHint(question)} button="Send" rows={2} send={(answer) => act(`questions/${question.id}`, { answer })} />
+          <Composer label="Your answer" placeholder={replyHint(question)} button="Send" rows={2} takesFiles send={(text, files) => act(`questions/${question.id}`, message(text, files))} />
         )}
       </div>
     </dialog>
   );
+}
+
+function attachedTo(text: string): { said: string; names: string[] } {
+  const [, said = text, names = ""] = text.match(/^([\s\S]*)\n\nAttached: ([\w., ]+)$/) ?? [];
+  return { said, names: names.split(", ").filter(Boolean) };
+}
+
+function Said({ runId, text }: { runId: string; text: string }) {
+  const { said, names } = attachedTo(text);
+  return (
+    <>
+      {said}
+      <Attachments runId={runId} names={names} />
+    </>
+  );
+}
+
+function Attachments({ runId, names }: { runId: string; names: string[] }) {
+  return names.map((name) => {
+    const source = `/api/runs/${runId}/attachments/${name}`;
+    return /\.(mp4|mov|webm)$/.test(name) ? <video key={name} className="reference" src={source} controls muted /> : <img key={name} className="reference" src={source} alt="Picture you attached" />;
+  });
 }
 
 function Message({ from, asking = false, children }: { from: string; asking?: boolean; children: ReactNode }) {

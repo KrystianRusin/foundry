@@ -21,6 +21,7 @@ Then open http://localhost:4170. Everything also works in a terminal: `npm run f
 4. **Build.** Builders work in separate git worktrees, up to three at once. Each task must pass its checks and a fresh reviewer before it is merged.
 5. **Test.** QA uses the real product. Security attacks it when that makes sense. Problems go back to the builders.
 6. **Your sign-off.** Try it, then approve, ask for changes, or push it to a private GitHub repo.
+7. **Feedback, as often as you like.** At sign-off or any time later, say what to change and attach pictures or video. The lead updates the brief and asks if something is unclear. A small change goes straight to a builder, and a large one gets a new plan for you to approve. Everything is tested again before it comes back to you.
 
 The engine is ordinary code. It controls the stages, commits and retries, and agents only do the work that needs judgement. A stopped job resumes from its last finished stage and keeps merged tasks. Work inside an unmerged task starts again.
 

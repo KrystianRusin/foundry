@@ -14,6 +14,16 @@ export const Brief = z.object({
 });
 export type Brief = z.infer<typeof Brief>;
 
+export const Revision = z.object({
+  brief: Brief.describe("the whole brief, updated so testers check the new behaviour and nothing that was replaced"),
+  size: z
+    .enum(["small", "large"])
+    .describe("small: one builder can do it within the current design. large: it needs a new plan, which the client approves first"),
+  title: z.string().describe("the change in a few words"),
+  instructions: z.string().describe("what to change, for the builder or the architect"),
+});
+export type Revision = z.infer<typeof Revision>;
+
 export const Task = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/),
   title: z.string(),
@@ -83,6 +93,7 @@ export type Run = {
   verdicts: { role: string; verdict: Verdict }[];
   fixRounds: number;
   feedback: string[];
+  change?: string;
 };
 
 export type Availability = "available" | "away";
@@ -135,9 +146,10 @@ export function readyTasks(tasks: TrackedTask[], active: Task[], slots: number):
   return chosen;
 }
 
-export function planProblems(plan: Plan, builders: string[], verifiers: string[]): string[] {
+export function planProblems(plan: Plan, builders: string[], verifiers: string[], taken: string[] = []): string[] {
   const ids = plan.tasks.map((t) => t.id);
   const problems = ids.filter((id, i) => ids.indexOf(id) !== i).map((id) => `duplicate task id ${id}`);
+  problems.push(...ids.filter((id) => taken.includes(id)).map((id) => `task id ${id} was used in an earlier round`));
   for (const task of plan.tasks) {
     if (!builders.includes(task.role)) problems.push(`${task.id}: ${task.role} is not a builder (${builders.join(", ")})`);
     for (const dep of task.dependsOn) if (!ids.includes(dep)) problems.push(`${task.id}: unknown dependency ${dep}`);

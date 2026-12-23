@@ -5,7 +5,7 @@ import { assign, LimitReached } from "./agent.ts";
 import { describeAttachments } from "./attachments.ts";
 import { bannedComments } from "./comments.ts";
 import { config } from "./config.ts";
-import { Brief, Plan, Report, Verdict, planProblems, readyTasks, type Finding, type Question, type Run, type Stage, type TrackedTask } from "./domain.ts";
+import { Brief, Plan, Report, Revision, Verdict, planProblems, readyTasks, type Finding, type Question, type Run, type Stage, type TrackedTask } from "./domain.ts";
 import { claim } from "./claim.ts";
 import { Phone, resume } from "./phone.ts";
 import { Repo } from "./repo.ts";
@@ -68,6 +68,14 @@ export class Engine {
     this.#run.feedback.push(text);
     this.#store.save(this.#run);
     this.#emit({ type: "client.said", text }, "client");
+  }
+
+  static reopen(store: Store, run: Run, text: string): void {
+    if (run.stage !== "done") throw new Error("This project is not finished yet");
+    run.feedback.push(text);
+    run.stage = "intake";
+    store.save(run);
+    store.emit(run.id, "client", { type: "client.said", text });
   }
 
   stop(): void {
@@ -173,7 +181,12 @@ ${list(attached)}`)] : []),
       prompt,
       output,
       signal: this.#stopping.signal,
-      ask: (text: string, options: string[]) => this.#ask({ agent: label, kind: "question", text, options }),
+      ask: async (text: string, options: string[]) => {
+        const before = describeAttachments(this.#repo.runDir);
+        const answer = await this.#ask({ agent: label, kind: "question", text, options });
+        const added = describeAttachments(this.#repo.runDir).filter((item) => !before.includes(item));
+        return added.length ? `${answer}\n\nThe client attached these. Look at them with the Read tool:\n${list(added)}` : answer;
+      },
     };
     let result: T | undefined;
     for (let session: string | null = null; result === undefined; ) {
@@ -190,12 +203,29 @@ ${list(attached)}`)] : []),
     return result;
   }
 
+  get #delivered(): TrackedTask[] {
+    return this.#run.tasks.filter((task) => task.status === "done");
+  }
+
   async #intake(): Promise<Stage> {
+    if (this.#delivered.length) return this.#revise();
     this.#run.brief = await this.#assign("lead", "lead", this.#repo.path, `${this.#background()}\n\nWrite the brief.`, Brief);
     return "design";
   }
 
+  async #revise(): Promise<Stage> {
+    const prompt = `${this.#background()}\n\nThe product exists in your working directory, and the client has tried it. Work out what their latest feedback asks for, ask if it is unclear, and describe the change.`;
+    const { brief, size, title, instructions } = await this.#assign("lead", "lead", this.#repo.path, prompt, Revision);
+    this.#run.brief = { ...brief, name: this.#brief.name };
+    this.#run.fixRounds = 0;
+    this.#run.tasks = this.#delivered;
+    if (size === "small") return this.#rework(title, instructions);
+    this.#run.change = `${title}\n\n${instructions}`;
+    return "design";
+  }
+
   async #design(): Promise<Stage> {
+    const { change } = this.#run;
     const builders = hired("builder");
     const verifiers = hired("verifier").filter((r) => r.id !== "reviewer");
     const roles = [...builders, ...verifiers].map((r) => `${r.id} (${r.kind}): ${r.hireFor}`);
@@ -205,13 +235,16 @@ ${list(attached)}`)] : []),
         this.#background(),
         section("Roster", list(roles)),
         ...(problems.length ? [section("Your last plan was invalid", list(problems))] : []),
-        "Design the product and write the plan.",
+        ...(change ? [section("The change to plan", change)] : []),
+        change
+          ? "The product already exists in your working directory. Plan only the tasks this change needs, with new task ids. Describe the whole product in the other fields, since they replace the old plan."
+          : "Design the product and write the plan.",
       ].join("\n\n");
       const plan = await this.#assign("architect", "architect", this.#repo.path, prompt, Plan);
-      problems = planProblems(plan, builders.map((r) => r.id), verifiers.map((r) => r.id));
+      problems = planProblems(plan, builders.map((r) => r.id), verifiers.map((r) => r.id), this.#delivered.map((task) => task.id));
       if (problems.length === 0) {
         this.#run.plan = plan;
-        this.#run.tasks = plan.tasks.map((task) => ({ ...task, status: "pending" }));
+        this.#run.tasks = [...this.#delivered, ...plan.tasks.map((task) => ({ ...task, status: "pending" as const }))];
         return "approval";
       }
     }
@@ -383,8 +416,7 @@ ${list(attached)}`)] : []),
     if (answer === approve) return "done";
     if (answer === approveAndPublish) return "publish";
     this.#run.feedback.push(answer);
-    this.#run.fixRounds = 0;
-    return this.#rework("Make the changes the client asked for", answer);
+    return "intake";
   }
 
   async #publish(): Promise<Stage> {

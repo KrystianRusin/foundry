@@ -84,7 +84,7 @@ progress::-moz-progress-bar { background: var(--hot); }
 .milestone { align-self: center; max-width: 90%; color: var(--soft); text-align: center; overflow-wrap: anywhere; }
 .chat footer { display: grid; gap: 0.8rem; padding: 0.9rem 1.25rem 1.1rem; border-top: 1px solid var(--line); }
 .status { display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-weight: 600; }
-.again { font-weight: 700; }
+.mine .reference { display: block; max-width: 100%; margin-top: 0.6rem; }
 
 .prose > * + * { margin-top: 0.6rem; }
 .prose ul, .prose ol { padding-left: 1.2rem; list-style: revert; }

@@ -102,6 +102,11 @@ export class Repo {
   }
 
   async publish(name: string): Promise<string> {
+    const existing = await this.#git(this.#main(), "remote", "get-url", "origin").catch(() => null);
+    if (existing) {
+      await this.#git(this.#main(), "push", "origin", "main");
+      return existing;
+    }
     const { code, output } = await execute("gh", ["repo", "create", name, "--private", "--source", this.path, "--push"]);
     if (code !== 0) throw new Error(`Could not publish: ${output}`);
     return output.trim();

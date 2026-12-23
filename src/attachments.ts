@@ -63,26 +63,30 @@ async function extractFrames(runDir: string, name: string): Promise<void> {
   });
 }
 
-export async function attach(runDir: string, names: string[]): Promise<void> {
-  if (names.length === 0) return;
+export async function attach(runDir: string, names: string[]): Promise<string[]> {
+  if (names.length === 0) return [];
   const available = existsSync(uploads) ? readdirSync(uploads) : [];
   if (names.some((name) => !available.includes(name))) throw new Error("An attachment is missing. Add it again.");
   mkdirSync(folder(runDir), { recursive: true });
+  const before = readdirSync(folder(runDir));
+  const last = Math.max(0, ...before.map((name) => Number.parseInt(name)));
+  const added = names.map((name, i) => `${last + i + 1}${extname(name)}`);
   try {
     for (const [i, name] of names.entries()) {
-      const kept = `${i + 1}${extname(name)}`;
+      const kept = added[i]!;
       copyFileSync(join(uploads, name), join(folder(runDir), kept));
       if (isVideo(kept)) await extractFrames(runDir, kept);
     }
   } catch (error) {
-    rmSync(folder(runDir), { recursive: true });
+    for (const name of readdirSync(folder(runDir))) if (!before.includes(name)) rmSync(join(folder(runDir), name), { recursive: true });
     throw error;
   }
   for (const name of names) rmSync(join(uploads, name));
+  return added;
 }
 
 export function attachments(runDir: string): string[] {
-  return existsSync(folder(runDir)) ? readdirSync(folder(runDir)).filter((name) => extname(name) in attachmentTypes).sort() : [];
+  return existsSync(folder(runDir)) ? readdirSync(folder(runDir)).filter((name) => extname(name) in attachmentTypes).sort((a, b) => Number.parseInt(a) - Number.parseInt(b)) : [];
 }
 
 export function attachmentPath(runDir: string, name: string): string {

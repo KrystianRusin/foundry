@@ -124,6 +124,50 @@ test("the phone's Resume button answers the paused run", async () => {
   server.close();
 });
 
+test("feedback changes the product before and after approval", async () => {
+  const store = new Store(join(home, "feedback.db"));
+  const run = newRun("a greeting");
+  const calls: string[] = [];
+  const brief = (statement: string) => ({ name: "greeting", kind: "script", summary: "", criteria: [{ id: "greets", statement }], outOfScope: [], cannotVerify: [], decisions: [] });
+  const plan = (id: string) => ({
+    stack: "sh", rationale: "", contracts: "", setup: "", checks: ["sh hi.sh"], runInstructions: "", verification: "", verifiers: ["qa"], fixer: "generalist",
+    tasks: [{ id, title: id, role: "generalist", instructions: "", paths: ["hi.sh"], dependsOn: [], checks: [] }],
+  });
+  const revise = (statement: string, size: string) => ({ brief: { ...brief(statement), name: "renamed" }, size, title: statement, instructions: statement });
+  const script: Record<string, unknown[]> = {
+    lead: [brief("says hi"), revise("says HI", "small"), revise("sings", "large")],
+    architect: [plan("hi"), plan("hi"), plan("sing")],
+  };
+  const perform = async <T>(work: Assignment<T>): Promise<T> => {
+    const id = work.role.id;
+    calls.push(id);
+    const turn = calls.filter((other) => other === id).length;
+    if (id === "generalist") writeFileSync(join(work.cwd, "hi.sh"), `echo version ${turn}\n`);
+    if (id === "qa" && turn === 2) assert.match(work.prompt, /greets: says HI/);
+    return work.output.parse(script[id]?.[turn - 1] ?? { summary: "", evidence: "", decisions: [], findings: [] });
+  };
+  const respond = async (replies: string[]) => {
+    for (const reply of replies) {
+      let open = store.openQuestions()[0];
+      for (; !open; open = store.openQuestions()[0]) await sleep(10);
+      store.answer(open.id, reply);
+    }
+  };
+  await Promise.all([new Engine(store, run, perform).work(), respond(["Approve", "Louder please", "Approve"])]);
+  assert.deepEqual(calls, ["lead", "architect", "generalist", "reviewer", "qa", "lead", "generalist", "reviewer", "qa"]);
+
+  calls.length = 0;
+  script.lead!.splice(0, 2);
+  script.architect!.shift();
+  const finished = store.run(run.id);
+  Engine.reopen(store, finished, "Make it sing");
+  await Promise.all([new Engine(store, finished, perform).work(), respond(["Approve", "Approve"])]);
+  assert.deepEqual(calls, ["lead", "architect", "architect", "generalist", "reviewer", "qa"]);
+  assert.deepEqual(finished.tasks.map((t) => [t.id, t.status]), [["hi", "done"], ["rework-1", "done"], ["sing", "done"]]);
+  assert.equal(finished.brief?.name, "greeting");
+  assert.throws(() => Engine.reopen(store, { ...finished, stage: "build" }, "again"), /not finished/);
+});
+
 test("two processes cannot work on the same run", () => {
   const dir = join(home, "claimed");
   const release = claim(dir);
@@ -196,6 +240,10 @@ test("pictures and videos reach the team, and a failed one leaves nothing behind
   assert.match(second!, /01-from-0\.0s-to-2\.0s\.jpg\n.*02-from-2\.0s-to-3\.0s\.jpg$/);
   assert.throws(() => attachmentPath(runDir, "../repo"), /No such attachment/);
   await assert.rejects(attach(runDir, ["../../secret.png"]), /missing/);
+  const brokenAgain = await receive("video/mp4", Readable.from([Buffer.from("not a video")]));
+  await assert.rejects(attach(runDir, [brokenAgain]), /could not be read/);
+  assert.deepEqual(await attach(runDir, [await receive("image/png", Readable.from([Buffer.from("later")]))]), ["3.png"]);
+  assert.deepEqual(attachments(runDir), ["1.png", "2.webm", "3.png"]);
 });
 
 test("the dashboard refuses other websites", async () => {
