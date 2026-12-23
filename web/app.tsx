@@ -60,14 +60,32 @@ function Presence({ value, act }: { value: Availability; act: Act }) {
   );
 }
 
-function Composer({ label, placeholder, button, rows, send, children }: { label: string; placeholder: string; button: string; rows: number; send: (text: string) => Promise<boolean>; children?: ReactNode }) {
+const readPicture = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+
+function Composer({ label, placeholder, button, rows, send, takesPictures = false, children }: { label: string; placeholder: string; button: string; rows: number; send: (text: string, pictures: string[]) => Promise<boolean>; takesPictures?: boolean; children?: ReactNode }) {
   const [text, setText] = useState("");
+  const [pictures, setPictures] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const attach = async (files: FileList) => {
+    const images = [...files].filter((file) => /^image\/(png|jpeg|webp)$/.test(file.type));
+    const added = await Promise.all(images.map(readPicture));
+    setPictures((known) => [...known, ...added].slice(0, 6));
+  };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!text.trim() || sending) return;
     setSending(true);
-    if (await send(text)) setText("");
+    if (await send(text, pictures)) {
+      setText("");
+      setPictures([]);
+    }
     setSending(false);
   };
   const sendOnEnter = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -76,10 +94,43 @@ function Composer({ label, placeholder, button, rows, send, children }: { label:
     event.currentTarget.form?.requestSubmit();
   };
   return (
-    <form className="composer" onSubmit={submit}>
+    <form
+      className="composer"
+      onSubmit={submit}
+      onPaste={(event) => {
+        if (!takesPictures || event.clipboardData.files.length === 0) return;
+        event.preventDefault();
+        void attach(event.clipboardData.files);
+      }}
+      onDragOver={(event) => takesPictures && event.preventDefault()}
+      onDrop={(event) => {
+        if (!takesPictures || event.dataTransfer.files.length === 0) return;
+        event.preventDefault();
+        void attach(event.dataTransfer.files);
+      }}
+    >
       <textarea aria-label={label} placeholder={placeholder} rows={rows} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={sendOnEnter} />
+      {pictures.length > 0 && (
+        <ul className="pictures">
+          {pictures.map((picture, i) => (
+            <li key={i}>
+              <img src={picture} alt={`Picture ${i + 1}`} />
+              <button type="button" onClick={() => setPictures(pictures.filter((_, other) => other !== i))}>Remove</button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div>
         {children}
+        {takesPictures && (
+          <>
+            <input ref={picker} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onChange={(e) => {
+              if (e.target.files) void attach(e.target.files);
+              e.target.value = "";
+            }} />
+            <button type="button" className="attach" onClick={() => picker.current?.click()}>Add pictures</button>
+          </>
+        )}
         <button className="primary" disabled={sending || !text.trim()}>{button}</button>
       </div>
     </form>
@@ -91,7 +142,7 @@ function Home({ overview, act }: { overview: Overview; act: Act }) {
   return (
     <main className="home">
       <h1>What should we build?</h1>
-      <Composer label="What should we build?" placeholder="Describe an app, a game, a tool, a script. Rough ideas are fine." button="Build it" rows={3} send={(prompt) => act("runs", { prompt })}>
+      <Composer label="What should we build?" placeholder="Describe an app, a game, a tool, a script. Rough ideas are fine." button="Build it" rows={3} takesPictures send={(prompt, pictures) => act("runs", { prompt, pictures })}>
         <Presence value={availability} act={act} />
       </Composer>
       {runs.length > 0 && (
@@ -216,6 +267,7 @@ function Chat({ job, events, questions, availability, act }: { job: Job; events:
       </header>
       <div className="messages" aria-live="polite">
         <Message from="you">{run.prompt}</Message>
+        {job.pictures.map((name) => <img key={name} className="reference" src={`/api/runs/${run.id}/pictures/${name}`} alt="Picture you attached" />)}
         {messages}
         {open && (
           <Message from={open.agent} asking>

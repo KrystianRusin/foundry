@@ -176,6 +176,14 @@ test("a job survives a usage limit, a rejected comment and a failed review", asy
   assert.deepEqual(await new Repo(run.id).files(), ["hi.sh"]);
 });
 
+test("pictures reach the team and nothing else is accepted", () => {
+  const repo = new Repo("pictures-test");
+  assert.deepEqual(repo.pictures, []);
+  assert.throws(() => repo.addPictures(["data:text/html;base64,PGI+"]), /PNG, JPEG or WebP/);
+  repo.addPictures(["data:image/png;base64,iVBORw0KGgo="]);
+  assert.deepEqual(repo.pictures, [join(repo.runDir, "pictures", "1.png")]);
+});
+
 test("the dashboard refuses other websites", async () => {
   const store = new Store(join(home, "server.db"));
   const server = dashboard(store);

@@ -126,9 +126,11 @@ export class Engine {
 
   #background(): string {
     const { prompt, feedback, brief } = this.#run;
+    const { pictures } = this.#repo;
     const answers = this.#store.questions(this.#run.id).filter((q) => q.kind === "question" && q.answer !== null);
     return [
       section("The client's request", prompt),
+      ...(pictures.length ? [section("Pictures from the client", `Look at each one with the Read tool before you start.\n${list(pictures)}`)] : []),
       section("Questions already answered", list(answers.map((q) => `${q.text}\n  Answer: ${q.answer}`))),
       ...(feedback.length ? [section("Feedback from the client, latest last", list(feedback))] : []),
       ...(brief ? [section("Brief", describeBrief(brief))] : []),

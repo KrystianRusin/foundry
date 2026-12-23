@@ -24,6 +24,8 @@ Then open http://localhost:4170. Everything also works in a terminal: `npm run f
 
 The engine is ordinary code. It controls the stages, commits and retries, and agents only do the work that needs judgement. A stopped job resumes from its last finished stage and keeps merged tasks. Work inside an unmerged task starts again.
 
+You can paste, drop or pick up to six pictures with your request, and every agent can look at them.
+
 ## Available and away
 
 - **Available:** agents ask you and wait.
