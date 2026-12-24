@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { z } from "zod";
-import { assign, LimitReached } from "./agent.ts";
+import { assign, LimitReached, Unfinished } from "./agent.ts";
 import { describeAttachments } from "./attachments.ts";
 import { bannedComments } from "./comments.ts";
 import { config } from "./config.ts";
@@ -14,6 +14,7 @@ import { sandboxed } from "./shell.ts";
 import type { Store } from "./store.ts";
 
 const approve = "Approve";
+const tryAgain = "Try again";
 const approveAndPublish = "Approve and push to a private GitHub repo";
 
 const list = (items: string[]) => (items.length ? items.map((item) => `- ${item}`).join("\n") : "- none");
@@ -170,7 +171,7 @@ ${list(attached)}`)] : []),
     return this.#limitPause;
   }
 
-  async #assign<T>(roleId: string, label: string, cwd: string, prompt: string, output: z.ZodType<T>): Promise<T> {
+  async #assign<T>(roleId: string, label: string, cwd: string, prompt: string, output: z.ZodType<T>, task?: TrackedTask): Promise<T> {
     const work = {
       store: this.#store,
       runId: this.#run.id,
@@ -181,6 +182,11 @@ ${list(attached)}`)] : []),
       prompt,
       output,
       signal: this.#stopping.signal,
+      onSession: (id: string) => {
+        if (!task) return;
+        task.session = id;
+        this.#store.save(this.#run);
+      },
       ask: async (text: string, options: string[]) => {
         const before = describeAttachments(this.#repo.runDir);
         const answer = await this.#ask({ agent: label, kind: "question", text, options });
@@ -189,16 +195,23 @@ ${list(attached)}`)] : []),
       },
     };
     let result: T | undefined;
-    for (let session: string | null = null; result === undefined; ) {
+    let unfinished = 0;
+    for (let session: string | null = task?.session ?? null; result === undefined; ) {
       await this.#limitPause;
       try {
         result = await this.#perform({ ...work, resume: session });
       } catch (error) {
+        if (error instanceof Unfinished && error.sessionId && ++unfinished < config.roundsBeforeAsking) {
+          session = error.sessionId;
+          continue;
+        }
+        if (task && !this.#stopping.signal.aborted && !(error instanceof LimitReached)) delete task.session;
         if (!(error instanceof LimitReached)) throw error;
         session = error.sessionId;
         await this.#pauseForLimit(error.resetsAt);
       }
     }
+    if (task) delete task.session;
     for (const text of (result as { decisions?: string[] }).decisions ?? []) this.#emit({ type: "decision", text }, label);
     return result;
   }
@@ -272,12 +285,10 @@ ${list(attached)}`)] : []),
     try {
       while (this.#run.tasks.some((task) => task.status === "pending")) {
         for (const task of readyTasks(this.#run.tasks, [...active.keys()], config.parallelBuilders - active.size))
-          active.set(task, this.#deliver(task).then(() => task));
+          active.set(task, this.#complete(task).then(() => task));
         if (active.size === 0) throw new Error("The remaining tasks can never start");
         const finished = await Promise.race(active.values());
         active.delete(finished);
-        finished.status = "done";
-        this.#store.save(this.#run);
       }
     } finally {
       await Promise.allSettled(active.values());
@@ -285,9 +296,28 @@ ${list(attached)}`)] : []),
     return "verify";
   }
 
-  async #deliver(task: TrackedTask): Promise<void> {
-    let tree = await this.#repo.openTree(task.id);
-    let problems: string[] = [];
+  async #complete(task: TrackedTask): Promise<void> {
+    let guidance: string[] = [];
+    while (task.status === "pending") {
+      try {
+        await this.#deliver(task, guidance);
+        task.status = "done";
+        this.#store.save(this.#run);
+      } catch (error) {
+        if (this.#stopping.signal.aborted) throw error;
+        const answer = await this.#ask({
+          agent: task.id,
+          kind: "hold",
+          text: `"${task.title}" ran into a problem and is waiting. Its work so far is kept, and the rest of the team carries on.\n\n${error instanceof Error ? error.message : error}`,
+          options: [tryAgain],
+        });
+        guidance = answer === tryAgain ? [] : [`The client's guidance: ${answer}`];
+      }
+    }
+  }
+
+  async #deliver(task: TrackedTask, problems: string[]): Promise<void> {
+    let { tree, kept } = await this.#repo.keepTree(task.id);
     for (let round = 1; ; round++) {
       if (round > config.roundsBeforeAsking) {
         const guidance = await this.#ask({
@@ -307,9 +337,11 @@ ${list(attached)}`)] : []),
         section("Files you own", list(task.paths)),
         section("Must pass when you finish", list([this.#plan.setup, ...task.checks].filter(Boolean))),
         ...(problems.length ? [section("Problems found in the current state of your checkout", list(problems))] : []),
+        ...(kept ? ["This checkout already holds unfinished work on this task. Look at it first and carry on from there."] : []),
         problems.length ? "Fix these problems at their cause." : "Do the task.",
       ].join("\n\n");
-      const report = await this.#assign(task.role, `${task.role}:${task.id}`, tree, prompt, Report);
+      const report = await this.#assign(task.role, `${task.role}:${task.id}`, tree, prompt, Report, task);
+      kept = false;
 
       problems = await this.#gate(task.id, tree, task.checks, await this.#repo.changedFiles(task.id));
       if (problems.length) continue;

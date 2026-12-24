@@ -88,7 +88,7 @@ export type Stage =
   | "publish"
   | "done";
 
-export type TrackedTask = Task & { status: "pending" | "done" };
+export type TrackedTask = Task & { status: "pending" | "done"; session?: string };
 
 export type Run = {
   id: string;

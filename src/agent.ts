@@ -19,8 +19,18 @@ export type Assignment<T> = {
   output: z.ZodType<T>;
   resume: string | null;
   signal: AbortSignal;
+  onSession?: (id: string) => void;
   ask: (question: string, options: string[]) => Promise<string>;
 };
+
+export class Unfinished extends Error {
+  readonly sessionId: string | null;
+
+  constructor(label: string, sessionId: string | null) {
+    super(`${label} ended without a result`);
+    this.sessionId = sessionId;
+  }
+}
 
 export class LimitReached extends Error {
   readonly resetsAt: string | null;
@@ -126,7 +136,7 @@ export async function assign<T>(work: Assignment<T>): Promise<T> {
   store.emit(runId, label, { type: "agent.started", role: role.id, label, model: role.model });
 
   const session = query({
-    prompt: work.resume ? "You were interrupted by a usage limit. Carry on from where you stopped and finish the assignment." : work.prompt,
+    prompt: work.resume ? "You were interrupted. Carry on from where you stopped and finish the assignment." : work.prompt,
     options: {
       cwd,
       model: role.model,
@@ -169,7 +179,10 @@ export async function assign<T>(work: Assignment<T>): Promise<T> {
   let outcome = "crashed";
   try {
     for await (const message of session) {
-      sessionId = message.session_id ?? sessionId;
+      if (message.session_id && message.session_id !== sessionId) {
+        sessionId = message.session_id;
+        work.onSession?.(sessionId);
+      }
       if (message.type === "rate_limit_event") {
         const limit = readLimit(message.rate_limit_info);
         store.emit(runId, label, { type: "limit", ...limit });
@@ -187,10 +200,14 @@ export async function assign<T>(work: Assignment<T>): Promise<T> {
         if (message.is_error && "api_error_status" in message && message.api_error_status === 429) throw new LimitReached(null, sessionId);
         if (message.subtype !== "success") throw new Error(`${label} stopped: ${message.subtype}`);
         if (message.is_error) throw new Error(`${label} stopped: ${message.result}`);
+        if (message.structured_output === undefined) {
+          outcome = "no result yet";
+          continue;
+        }
         return output.parse(message.structured_output);
       }
     }
-    throw new Error(`${label} ended without a result`);
+    throw new Unfinished(label, sessionId);
   } catch (error) {
     if (work.signal.aborted) outcome = "stopped";
     if (error instanceof LimitReached) outcome = "limit reached";

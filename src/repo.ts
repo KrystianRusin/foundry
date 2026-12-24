@@ -53,6 +53,12 @@ export class Repo {
     return this.treePath(name);
   }
 
+  async keepTree(name: string): Promise<{ tree: string; kept: boolean }> {
+    const tree = this.treePath(name);
+    if (existsSync(join(tree, ".git"))) return { tree, kept: true };
+    return { tree: await this.openTree(name), kept: false };
+  }
+
   async closeTree(name: string): Promise<void> {
     rmSync(this.treePath(name), { recursive: true, force: true });
     await this.#git(this.#main(), "worktree", "prune");

@@ -1,6 +1,6 @@
 import type { Assignment } from "../src/agent.ts";
 import assert from "node:assert/strict";
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const home = mkdtempSync(join(tmpdir(), "foundry-"));
 process.env.FOUNDRY_HOME = home;
-const { isInside, LimitReached, mustStop } = await import("../src/agent.ts");
+const { isInside, LimitReached, mustStop, Unfinished } = await import("../src/agent.ts");
 const { commentsIn, isBanned } = await import("../src/comments.ts");
 const { attach, attachmentPath, attachments, describeAttachments, receive } = await import("../src/attachments.ts");
 const { claim } = await import("../src/claim.ts");
@@ -208,6 +208,54 @@ test("several people of one role work at the same time and all their work lands"
   assert.equal(board.seats.get("generalist"), 3);
   assert.equal(board.seats.get("qa"), 2);
   assert.deepEqual(board.results.map((r) => r.tester).sort(), ["qa:happy", "qa:sad"]);
+});
+
+test("a failed task asks for help while others finish, and stopping keeps unfinished work", async () => {
+  const store = new Store(join(home, "trouble.db"));
+  const run = newRun("two files");
+  run.stage = "build";
+  run.brief = { name: "trouble", kind: "script", summary: "", criteria: [], outOfScope: [], cannotVerify: [], decisions: [] };
+  run.plan = { stack: "", rationale: "", contracts: "", setup: "", checks: ["true"], runInstructions: "", verification: "", fixer: "generalist", verifiers: [{ role: "qa", focus: "all", covers: "" }], tasks: [] };
+  run.tasks = [task("shaky", ["shaky.sh"]), task("steady", ["steady.sh"])];
+  const resumed: (string | null)[] = [];
+  let stopNext = () => {};
+  const perform = async <T>(work: Assignment<T>): Promise<T> => {
+    if (work.role.id === "generalist") {
+      const id = work.label.split(":")[1]!;
+      const file = join(work.cwd, `${id}.sh`);
+      if (id === "shaky") {
+        resumed.push(work.resume);
+        if (resumed.length === 1) throw new Unfinished("shaky", "first");
+        if (resumed.length === 2) throw new Error("the network vanished");
+        if (resumed.length === 3) {
+          work.onSession?.("second");
+          writeFileSync(file, "echo half\n");
+          stopNext();
+          throw new Error("stopped");
+        }
+        assert.equal(readFileSync(file, "utf8"), "echo half\n");
+      }
+      writeFileSync(file, "echo hi\n");
+    }
+    return work.output.parse({ summary: "", evidence: "", decisions: [], findings: [] });
+  };
+  const first = new Engine(store, run, perform);
+  stopNext = () => first.stop();
+  const working = assert.rejects(first.work());
+  const statuses = () => store.run(run.id).tasks.map((t) => t.status);
+  while (store.openQuestions().length === 0 || statuses()[1] !== "done") await sleep(10);
+  assert.match(store.openQuestions()[0]!.text, /the network vanished/);
+  assert.deepEqual(statuses(), ["pending", "done"]);
+  store.answer(store.openQuestions()[0]!.id, "Try again");
+  await working;
+
+  const second = new Engine(store, store.run(run.id), perform);
+  const finishing = second.work();
+  while (store.openQuestions()[0]?.agent !== "lead") await sleep(10);
+  assert.deepEqual(resumed, [null, "first", null, "second"]);
+  assert.deepEqual((await new Repo(run.id).files()).sort(), ["shaky.sh", "steady.sh"]);
+  store.answer(store.openQuestions()[0]!.id, "Approve");
+  await finishing;
 });
 
 test("two processes cannot work on the same run", () => {
